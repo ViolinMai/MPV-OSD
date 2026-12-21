@@ -1897,8 +1897,9 @@ network-timeout=15
 stream-lavf-o-append=reconnect=1
 stream-lavf-o-append=reconnect_streamed=1
 stream-lavf-o-append=reconnect_delay_max=5
-osc=yes
-input-default-bindings=yes
+osc=no
+osd-bar=no
+input-default-bindings=no
 input-vo-keyboard=yes
 keep-open=yes
 save-position-on-quit=yes
@@ -1916,7 +1917,7 @@ sub-border-color="#000000"
 sub-shadow-offset=1
 sub-shadow-color="#000000"
 sub-margin-y=40
-msg-level=all=error,osd/libass=v
+msg-level=all=error
 ]]
 
 local DEFAULT_MPV_SDR = [[
