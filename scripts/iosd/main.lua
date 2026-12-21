@@ -512,6 +512,25 @@ function actions.skip_current_segment()
             actions.toast('⏭ ' .. I18N.t(state, 'toast_skipped') .. ' ' .. I18N.skip_category(state, seg.category), 1800)
             actions.request_render()
         end
+    elseif state.chapters and #state.chapters > 0 then
+        -- Jump to the next chapter boundary instead of a blind +85s jump
+        local cur_pos = state.time or 0
+        local next_ch = nil
+        for _, ch in ipairs(state.chapters) do
+            if ch.time and ch.time > (cur_pos + 1.0) then
+                next_ch = ch
+                break
+            end
+        end
+        if next_ch then
+            mp.commandv('seek', next_ch.time, 'absolute+exact')
+            local lbl = (next_ch.title and next_ch.title ~= '') and next_ch.title or I18N.t(state, 'opt_chapters')
+            actions.toast('⏭ ' .. lbl, 1600)
+            actions.request_render()
+        elseif state.duration > 0 then
+            mp.commandv('seek', 85, 'relative+exact')
+            actions.toast('⏭ ' .. I18N.t(state, 'toast_fwd_85'), 1500)
+        end
     elseif state.duration > 0 then
         -- Fallback: standard 85s anime OP skip if no chapters exist
         mp.commandv('seek', 85, 'relative+exact')
