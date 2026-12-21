@@ -267,8 +267,8 @@ function Menus.render(ass, state, actions)
     if state.active_popup == 'stream_manual_dialog' then
         local sc = state.ui_scale or 1.0
         local rtl = I18N.is_rtl(state)
-        local hist = state.stream_history or {}
-        local hist_cnt = math.min(6, #hist)
+        local hist = actions.get_visible_stream_history()
+        local hist_cnt = math.min(3, #hist)
         local hist_h = hist_cnt > 0 and (math.floor(30 * sc) + hist_cnt * math.floor(36 * sc)) or 0
         local dw = math.floor(490 * sc)
         local dh = math.floor(172 * sc) + hist_h
@@ -387,8 +387,8 @@ function Menus.render(ass, state, actions)
     if state.active_popup == 'stream_dialog' and state.stream_dialog_url then
         local sc = state.ui_scale or 1.0
         local rtl = I18N.is_rtl(state)
-        local hist = state.stream_history or {}
-        local hist_cnt = math.min(6, #hist)
+        local hist = actions.get_visible_stream_history()
+        local hist_cnt = math.min(3, #hist)
         local hist_h = hist_cnt > 0 and (math.floor(30 * sc) + hist_cnt * math.floor(36 * sc)) or 0
         local dw = math.floor(490 * sc)
         local dh = math.floor(168 * sc) + hist_h
@@ -502,7 +502,7 @@ function Menus.render(ass, state, actions)
         local sc = state.ui_scale or 1.0
         local item = state.stream_ctx_item
         local dw = math.floor(310 * sc)
-        local dh = math.floor(174 * sc)
+        local dh = math.floor(216 * sc)
         local drect = {
             ax = math.floor((state.width - dw) / 2),
             ay = math.floor((state.height - dh) / 2),
@@ -536,6 +536,23 @@ function Menus.render(ass, state, actions)
         })
         actions.register_hitbox(pin_b, function()
             actions.toggle_stream_favorite(item.id)
+            actions.close_stream_history_ctx()
+        end)
+
+        by = by + bh + bgap
+        local arch_b = {ax = drect.ax + pad_d, ay = by, bx = drect.bx - pad_d, by = by + bh}
+        local arch_hov = U.in_rect(state.mouse_x, state.mouse_y, arch_b)
+        UI.draw_rect(ass, arch_b.ax, arch_b.ay, arch_b.bx, arch_b.by, {
+            color = arch_hov and '58A6FF' or '262422', opacity = (arch_hov and 0.28 or 0.85) * vis,
+            radius = math.floor(9 * sc),
+            border = 1 * sc, border_color = '58A6FF', border_opacity = 0.50 * vis,
+        })
+        UI.draw_text(ass, (arch_b.ax + arch_b.bx) / 2, (arch_b.ay + arch_b.by) / 2, 5,
+            U.ass_escape(I18N.bidi(state, I18N.t(state, item.archived and 'stream_ctx_unarch' or 'stream_ctx_arch'))), {
+            size = 12 * sc, bold = true, color = 'ffffff', opacity = vis,
+        })
+        actions.register_hitbox(arch_b, function()
+            actions.toggle_stream_archive(item.id)
             actions.close_stream_history_ctx()
         end)
 
@@ -980,7 +997,35 @@ function Menus.render(ass, state, actions)
                 }
             end
         end
+    elseif state.active_popup == 'stream_archive' then
+        local arch = actions.get_archived_stream_history()
+        for _, item in ipairs(arch) do
+            local n_urls = item.urls and #item.urls or 1
+            local meta = (n_urls > 1 and ('EP ' .. tostring(item.last_index or 1) .. '/' .. tostring(n_urls)) or U.format_time(item.last_time or 0))
+            items[#items + 1] = {
+                left = (n_urls > 1 and "📺  " or "🔗  ") .. (item.title or 'Stream'),
+                right = meta,
+                action = function()
+                    state.active_popup = nil
+                    actions.play_stream_urls(item.urls, item)
+                end,
+            }
+        end
+        if #items == 0 then
+            items[#items + 1] = {left = "   " .. I18N.t(state, 'no_archived'), selectable = false}
+        end
     elseif state.active_popup == 'more_options' then
+        local arch_cnt = #actions.get_archived_stream_history()
+        items[#items + 1] = {
+            left = "📦  " .. I18N.t(state, 'opt_stream_arch'),
+            pill = tostring(arch_cnt),
+            tone = (arch_cnt > 0) and 'on' or 'off',
+            action = function()
+                state.popup_scroll_y = 0
+                state.active_popup = 'stream_archive'
+                actions.request_render()
+            end
+        }
         items[#items + 1] = {
             left = "🎬  " .. I18N.t(state, 'opt_presets'),
             pill = "···",

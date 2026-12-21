@@ -1453,20 +1453,54 @@ local function make_stream_id(urls)
 end
 
 local function normalize_stream_history()
-    local pinned, recent = {}, {}
+    local pinned, archived, recent = {}, {}, {}
     for _, item in ipairs(state.stream_history or {}) do
-        if item.pinned then
+        if item.archived then
+            archived[#archived + 1] = item
+        elseif item.pinned then
             pinned[#pinned + 1] = item
         else
             recent[#recent + 1] = item
         end
     end
     table.sort(pinned, function(a, b) return (a.updated_at or 0) > (b.updated_at or 0) end)
+    table.sort(archived, function(a, b) return (a.updated_at or 0) > (b.updated_at or 0) end)
     table.sort(recent, function(a, b) return (a.updated_at or 0) > (b.updated_at or 0) end)
     local out = {}
     for _, it in ipairs(pinned) do out[#out + 1] = it end
-    for i = 1, math.min(3, #recent) do out[#out + 1] = recent[i] end
+    for i = 1, math.min(10, #recent) do out[#out + 1] = recent[i] end
+    for _, it in ipairs(archived) do out[#out + 1] = it end
     state.stream_history = out
+end
+
+function actions.get_visible_stream_history()
+    local out = {}
+    for _, item in ipairs(state.stream_history or {}) do
+        if not item.archived then out[#out + 1] = item end
+    end
+    return out
+end
+
+function actions.get_archived_stream_history()
+    local out = {}
+    for _, item in ipairs(state.stream_history or {}) do
+        if item.archived then out[#out + 1] = item end
+    end
+    return out
+end
+
+function actions.toggle_stream_archive(hist_id)
+    for _, item in ipairs(state.stream_history or {}) do
+        if item.id == hist_id then
+            item.archived = not item.archived
+            if item.archived then item.pinned = false end
+            normalize_stream_history()
+            save_stream_history()
+            actions.toast(item.archived and ('📦 ' .. I18N.t(state, 'toast_archived')) or ('📤 ' .. I18N.t(state, 'toast_unarchived')), 1800)
+            actions.request_render()
+            return
+        end
+    end
 end
 
 function actions.toggle_stream_favorite(hist_id)
@@ -1509,7 +1543,7 @@ function actions.close_stream_history_ctx()
     state.stream_ctx_item = nil
     local prev = state.stream_ctx_prev_popup
     state.stream_ctx_prev_popup = nil
-    if prev == 'stream_dialog' or prev == 'stream_manual_dialog' then
+    if prev == 'stream_dialog' or prev == 'stream_manual_dialog' or prev == 'stream_archive' then
         state.active_popup = prev
     else
         state.active_popup = nil
