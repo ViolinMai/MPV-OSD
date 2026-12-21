@@ -70,7 +70,9 @@ function TopBar.render(ass, state, actions)
 
     -- Right: RTL Metadata Stack (Matches Screenshot 3)
     local header_line, ep_title
-    if state.current_find_ep then
+    if state.idle or ((state.file_path or '') == '' and (state.media_title or '') == '') then
+        header_line, ep_title = nil, ''
+    elseif state.current_find_ep then
         header_line = state.current_find_ep.header_line
         ep_title = state.current_find_ep.clean_title
     else

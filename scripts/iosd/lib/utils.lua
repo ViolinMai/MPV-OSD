@@ -114,7 +114,11 @@ end
 
 function M.clean_release_filename(raw)
     if not raw or raw == "" then return "", nil, nil end
-    local s = raw:gsub("%.[^%.]+$", "")
+    local s = raw
+    local ext = s:match("%.([^%.]+)$")
+    if ext and video_exts[ext:lower()] then
+        s = s:sub(1, -(#ext + 2))
+    end
 
     -- 1. Extract S01E02 / 1x02 if present
     local se_s, se_e = s:match("[Ss](%d+)[%s%._%-]*[Ee](%d+%.?%d*)")
@@ -140,7 +144,8 @@ function M.clean_release_filename(raw)
         "%f[%w][wW][eE][bB]%s*[dD][lL]%f[%W]", "%f[%w][wW][eE][bB][rR][iI][pP]%f[%W]",
         "%f[%w][bB][dD][rR][iI][pP]%f[%W]", "%f[%w][bB][lL][uU][rR][aA][yY]%f[%W]",
         "%f[%w][aA][aA][cC]%d*%f[%W]", "%f[%w][fF][lL][aA][cC]%f[%W]", "%f[%w][eE]?[aA][cC]3%f[%W]",
-        "%f[%w][hH][dD][rR]%d*%+?%f[%W]", "%f[%w][dD][uU][aA][lL]%s*[aA][uU][dD][iI][oO]%f[%W]"
+        "%f[%w][hH][dD][rR]%d*%+?%f[%W]", "%f[%w][dD][uU][aA][lL]%s*[aA][uU][dD][iI][oO]%f[%W]",
+        "%f[%w][eE][sS][uU][bB]s?%f[%W]"
     }) do
         s = s:gsub(pat, " ")
     end

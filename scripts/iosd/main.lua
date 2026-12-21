@@ -132,13 +132,21 @@ local state = {
     stream_quality = 'MAX',
     original_stream_url = nil,
     reloading_quality = false,
+    idle = mp.get_property_bool('idle-active', false),
     stream_dialog_url = nil,
+    stream_dialog_urls = nil,
     stream_dialog_vis = 0.0,
     stream_input_text = nil,
     stream_opening = false,
     stream_buffering = false,
     stream_loading = false,
     stream_spin_angle = 0,
+    stream_history = {},
+    active_stream_session = nil,
+    pending_stream_resume = nil,
+    stream_url_names = {},
+    stream_ctx_item = nil,
+    stream_ctx_prev_popup = nil,
     hold_speed_active = false,
     hold_speed_prev = nil,
     from_find = (iosd_opts.from_find == true),
@@ -255,8 +263,8 @@ local function hover_key(x, y)
     end
 end
 
-function actions.register_hitbox(rect, on_click)
-    hitboxes[#hitboxes + 1] = {rect = rect, on_click = on_click}
+function actions.register_hitbox(rect, on_click, on_right_click)
+    hitboxes[#hitboxes + 1] = {rect = rect, on_click = on_click, on_right_click = on_right_click}
 end
 
 function actions.is_scrollbar_active(id, track_rect)
@@ -1221,6 +1229,332 @@ local function is_stream_url(s)
         or low:match('^mms://') ~= nil
 end
 
+function actions.parse_stream_urls(raw)
+    if not raw or type(raw) ~= 'string' then return {} end
+    local urls, seen = {}, {}
+    for token in raw:gmatch('%S+') do
+        local clean = token:gsub('^["\'<%(]+', ''):gsub('["\'>%),;]+$', '')
+        if is_stream_url(clean) and not seen[clean] then
+            seen[clean] = true
+            urls[#urls + 1] = clean
+        end
+    end
+    return urls
+end
+
+local GENERIC_ENDPOINT_NAMES = {
+    dl = true, download = true, file = true, get = true,
+    stream = true, video = true, play = true, watch = true,
+    index = true, media = true, raw = true,
+}
+
+local function is_generic_endpoint_name(name)
+    if not name or name == '' then return true end
+    local stem = U.trim(name):gsub('%.[^%.]+$', ''):lower()
+    return stem == '' or GENERIC_ENDPOINT_NAMES[stem] == true
+end
+
+local function url_display_name(u)
+    if u and state.stream_url_names and state.stream_url_names[u] then
+        return state.stream_url_names[u]
+    end
+    local no_q = (u or ''):gsub('[%?#].*$', ''):gsub('/+$', '')
+    local base = no_q:match('([^/]+)$') or ''
+    base = U.url_decode(base)
+    local clean = base:gsub('%.[^%.]+$', '')
+    if is_generic_endpoint_name(clean) then
+        return ''
+    end
+    return clean
+end
+
+local probed_stream_urls = {}
+
+local function extract_filename_from_probe(stdout)
+    if not stdout or stdout == '' then return nil end
+    local cd_val = nil
+    local final_url = nil
+    for line in stdout:gmatch('[^\r\n]+') do
+        local low = line:lower()
+        if low:sub(1, 20) == 'content-disposition:' then
+            cd_val = line:sub(21)
+        elseif line:sub(1, 14) == '__FINAL_URL__:' then
+            final_url = U.trim(line:sub(15))
+        end
+    end
+
+    if cd_val then
+        -- RFC 5987 UTF-8 filename*
+        local fn_star = cd_val:match("[Ff][Ii][Ll][Ee][Nn][Aa][Mm][Ee]%*%s*=%s*[^']*'[^']*'([^;%s]+)")
+            or cd_val:match("[Ff][Ii][Ll][Ee][Nn][Aa][Mm][Ee]%*%s*=%s*\"?([^;\"]+)\"?")
+        if fn_star and fn_star ~= '' then
+            fn_star = U.url_decode(U.trim(fn_star):gsub('^"', ''):gsub('"$', ''))
+            local _, bn = U.split_path(fn_star)
+            fn_star = (bn and bn ~= '') and bn or fn_star
+            if not is_generic_endpoint_name(fn_star) then
+                return fn_star:gsub('%.[^%.]+$', '')
+            end
+        end
+        -- Standard filename="..." or filename=...
+        local fn = cd_val:match('[Ff][Ii][Ll][Ee][Nn][Aa][Mm][Ee]%s*=%s*"([^"]+)"')
+            or cd_val:match('[Ff][Ii][Ll][Ee][Nn][Aa][Mm][Ee]%s*=%s*([^;]+)')
+        if fn and fn ~= '' then
+            fn = U.url_decode(U.trim(fn):gsub('^"', ''):gsub('"$', ''))
+            local _, bn = U.split_path(fn)
+            fn = (bn and bn ~= '') and bn or fn
+            if not is_generic_endpoint_name(fn) then
+                return fn:gsub('%.[^%.]+$', '')
+            end
+        end
+    end
+
+    if final_url and final_url ~= '' then
+        local no_q = final_url:gsub('[%?#].*$', ''):gsub('/+$', '')
+        local base = U.url_decode(no_q:match('([^/]+)$') or '')
+        local clean = base:gsub('%.[^%.]+$', '')
+        if not is_generic_endpoint_name(clean) then
+            return clean
+        end
+    end
+    return nil
+end
+
+local refresh_episodes
+local save_stream_history
+
+local function sort_stream_playlist()
+    local pl = mp.get_property_native('playlist', {})
+    if not pl or #pl < 2 then return end
+
+    -- Ensure all items are stream URLs and have resolved names
+    local cur_order = {}
+    local name_to_urls = {}
+    local keys = {}
+    for i, item in ipairs(pl) do
+        local fn = item.filename or ''
+        if not fn:find('^https?://') then return end
+        local resolved = state.stream_url_names[fn]
+        if not resolved or resolved == '' then return end
+        cur_order[i] = fn
+        local sort_k = resolved .. '\0' .. tostring(i)
+        keys[#keys + 1] = sort_k
+        name_to_urls[sort_k] = fn
+    end
+
+    U.natsort(keys)
+    local desired = {}
+    local already_sorted = true
+    for i, k in ipairs(keys) do
+        desired[i] = name_to_urls[k]
+        if desired[i] ~= cur_order[i] then
+            already_sorted = false
+        end
+    end
+    if already_sorted then return end
+
+    -- Reorder mpv playlist in-place without interrupting playback
+    for target = 1, #desired do
+        local want_url = desired[target]
+        local found = nil
+        for j = target, #cur_order do
+            if cur_order[j] == want_url then
+                found = j
+                break
+            end
+        end
+        if found and found ~= target then
+            mp.commandv('playlist-move', found - 1, target - 1)
+            local moved = table.remove(cur_order, found)
+            table.insert(cur_order, target, moved)
+        end
+    end
+
+    local sess = state.active_stream_session
+    if sess then
+        sess.urls = desired
+        local pl_pos = mp.get_property_number('playlist-pos', -1)
+        if pl_pos and pl_pos >= 0 then
+            sess.last_index = pl_pos + 1
+        end
+        if save_stream_history then save_stream_history() end
+    end
+end
+
+local function probe_stream_url_name(url)
+    if not url or not url:find('^https?://') then return end
+    if state.stream_url_names[url] or probed_stream_urls[url] then return end
+    probed_stream_urls[url] = true
+
+    local probe_sh = [[
+        hdr=$(curl -sSLI --max-time 6 -w '\n__FINAL_URL__:%{url_effective}\n' "$1" 2>/dev/null)
+        if ! printf '%s\n' "$hdr" | grep -qi '^content-disposition:'; then
+            hdr=$(curl -sSL -D - -o /dev/null -r 0-0 --max-time 6 -w '\n__FINAL_URL__:%{url_effective}\n' "$1" 2>/dev/null)
+        fi
+        printf '%s\n' "$hdr"
+    ]]
+    mp.command_native_async({
+        name = 'subprocess',
+        args = {'sh', '-c', probe_sh, '_', url},
+        capture_stdout = true,
+        capture_stderr = true,
+        playback_only = false,
+    }, function(success, res)
+        if not success or not res or not res.stdout then return end
+        local resolved = extract_filename_from_probe(res.stdout)
+        if resolved and resolved ~= '' then
+            state.stream_url_names[url] = resolved
+            local sess = state.active_stream_session
+            if sess then
+                sess.url_names = sess.url_names or {}
+                sess.url_names[url] = resolved
+                if is_generic_endpoint_name(sess.title) or sess.title == 'Stream' or sess.title == 'Stream Playlist' then
+                    local _, show_guess = U.clean_release_filename(resolved)
+                    local n_urls = sess.urls and #sess.urls or 1
+                    sess.title = (n_urls > 1 and show_guess and show_guess ~= '') and show_guess or resolved
+                end
+                if save_stream_history then save_stream_history() end
+            end
+            sort_stream_playlist()
+            if refresh_episodes then refresh_episodes() end
+            actions.request_render()
+        end
+    end)
+end
+
+local function stream_history_path()
+    return mp.command_native({'expand-path', '~~/iosd_stream_history.json'})
+end
+
+local function load_stream_history()
+    local p = stream_history_path()
+    if not p then return end
+    local f = io.open(p, 'r')
+    if not f then return end
+    local raw = f:read('*a')
+    f:close()
+    local data = utils.parse_json(raw or '')
+    if type(data) == 'table' then
+        state.stream_history = data
+    end
+end
+
+save_stream_history = function()
+    local p = stream_history_path()
+    if not p then return end
+    local f = io.open(p, 'w')
+    if not f then return end
+    f:write(utils.format_json(state.stream_history or {}) or '[]')
+    f:close()
+end
+
+local function make_stream_id(urls)
+    if not urls or #urls == 0 then return '' end
+    return tostring(#urls) .. '|' .. tostring(urls[1]) .. '|' .. tostring(urls[#urls])
+end
+
+local function normalize_stream_history()
+    local pinned, recent = {}, {}
+    for _, item in ipairs(state.stream_history or {}) do
+        if item.pinned then
+            pinned[#pinned + 1] = item
+        else
+            recent[#recent + 1] = item
+        end
+    end
+    table.sort(pinned, function(a, b) return (a.updated_at or 0) > (b.updated_at or 0) end)
+    table.sort(recent, function(a, b) return (a.updated_at or 0) > (b.updated_at or 0) end)
+    local out = {}
+    for _, it in ipairs(pinned) do out[#out + 1] = it end
+    for i = 1, math.min(3, #recent) do out[#out + 1] = recent[i] end
+    state.stream_history = out
+end
+
+function actions.toggle_stream_favorite(hist_id)
+    for _, item in ipairs(state.stream_history or {}) do
+        if item.id == hist_id then
+            item.pinned = not item.pinned
+            normalize_stream_history()
+            save_stream_history()
+            actions.toast(item.pinned and ('★ ' .. I18N.t(state, 'toast_pinned')) or ('☆ ' .. I18N.t(state, 'toast_unpinned')), 1800)
+            actions.request_render()
+            return
+        end
+    end
+end
+
+function actions.delete_stream_history_item(hist_id)
+    for i, item in ipairs(state.stream_history or {}) do
+        if item.id == hist_id then
+            table.remove(state.stream_history, i)
+            if state.active_stream_session and state.active_stream_session.id == hist_id then
+                state.active_stream_session = nil
+            end
+            save_stream_history()
+            actions.toast('🗑 ' .. I18N.t(state, 'toast_stream_del'), 1800)
+            actions.request_render()
+            return
+        end
+    end
+end
+
+function actions.open_stream_history_ctx(item)
+    if not item then return end
+    state.stream_ctx_item = item
+    state.stream_ctx_prev_popup = state.active_popup
+    state.active_popup = 'stream_ctx_dialog'
+    actions.request_render()
+end
+
+function actions.close_stream_history_ctx()
+    state.stream_ctx_item = nil
+    local prev = state.stream_ctx_prev_popup
+    state.stream_ctx_prev_popup = nil
+    if prev == 'stream_dialog' or prev == 'stream_manual_dialog' then
+        state.active_popup = prev
+    else
+        state.active_popup = nil
+    end
+    actions.request_render()
+end
+
+function actions.record_stream_ext_sub(sub_path)
+    local sess = state.active_stream_session
+    if not sess or not sub_path or sub_path == '' then return end
+    local idx_k = tostring(math.max(1, state.current_ep_index or 1))
+    sess.ext_subs = sess.ext_subs or {}
+    sess.ext_subs[idx_k] = sess.ext_subs[idx_k] or {}
+    for _, existing in ipairs(sess.ext_subs[idx_k]) do
+        if existing == sub_path then return end
+    end
+    sess.ext_subs[idx_k][#sess.ext_subs[idx_k] + 1] = sub_path
+    save_stream_history()
+end
+
+local last_stream_save_t = 0
+local function update_stream_session_progress(force)
+    local sess = state.active_stream_session
+    if not sess or state.idle then return end
+    local now = mp.get_time()
+    if not force and (now - last_stream_save_t) < 5.0 then return end
+    last_stream_save_t = now
+    local cur_pos = mp.get_property_number('time-pos', state.time or 0) or 0
+    local pl_pos = mp.get_property_number('playlist-pos', -1)
+    if pl_pos and pl_pos >= 0 then
+        sess.last_index = pl_pos + 1
+    else
+        sess.last_index = math.max(1, state.current_ep_index or 1)
+    end
+    if cur_pos > 1 then
+        sess.last_time = math.floor(cur_pos)
+    end
+    local aid = mp.get_property('aid')
+    if aid and aid ~= '' and aid ~= 'auto' then sess.aid = tostring(aid) end
+    sess.updated_at = os.time()
+    save_stream_history()
+end
+
+load_stream_history()
+
 function actions.get_clipboard_text()
     local cmds = {
         {'wl-paste', '--no-newline'},
@@ -1245,12 +1579,62 @@ function actions.get_clipboard_text()
     return nil
 end
 
-function actions.get_clipboard_url()
+function actions.get_clipboard_urls()
     local txt = actions.get_clipboard_text()
-    if txt and is_stream_url(txt) then
-        return txt
-    end
-    return nil
+    if not txt then return {} end
+    return actions.parse_stream_urls(txt)
+end
+
+function actions.get_clipboard_url()
+    local urls = actions.get_clipboard_urls()
+    return urls[1]
+end
+
+function actions.open_local_file_picker()
+    state.active_popup = nil
+    actions.stop_stream_input()
+    actions.request_render()
+    local cmd = [[
+        if command -v zenity >/dev/null 2>&1; then
+            zenity --file-selection --multiple --separator=$'\n' --title="Open Video" \
+                --file-filter="Videos | *.mkv *.mp4 *.avi *.webm *.mov *.m4v *.ts *.flv *.wmv" \
+                --file-filter="All Files | *"
+        elif command -v kdialog >/dev/null 2>&1; then
+            kdialog --getopenfilename "$HOME" "Videos (*.mkv *.mp4 *.avi *.webm *.mov *.m4v *.ts)" --multiple --separate-output
+        elif command -v yad >/dev/null 2>&1; then
+            yad --file --multiple --separator=$'\n' --title="Open Video"
+        else
+            exit 127
+        fi
+    ]]
+    mp.command_native_async({
+        name = 'subprocess',
+        args = {'sh', '-c', cmd},
+        capture_stdout = true,
+        capture_stderr = true,
+        playback_only = false,
+    }, function(success, res)
+        if not success or not res then return end
+        if res.status == 127 then
+            actions.toast('⚠ ' .. I18N.t(state, 'toast_no_picker'), 2600)
+            return
+        end
+        if res.status == 0 and res.stdout and res.stdout ~= '' then
+            local files = {}
+            for line in res.stdout:gmatch('[^\r\n]+') do
+                local f = U.trim(line)
+                if f ~= '' then files[#files + 1] = f end
+            end
+            if #files > 0 then
+                state.active_stream_session = nil
+                mp.commandv('loadfile', files[1], 'replace')
+                for i = 2, #files do
+                    mp.commandv('loadfile', files[i], 'append')
+                end
+                mp.set_property_bool('pause', false)
+            end
+        end
+    end)
 end
 
 local active_stream_input_binds = {}
@@ -1265,6 +1649,7 @@ end
 function actions.open_manual_stream_dialog()
     actions.stop_stream_input()
     state.stream_dialog_url = nil
+    state.stream_dialog_urls = nil
     state.stream_input_text = ''
     state.stream_dialog_vis = 1.0
     state.active_popup = 'stream_manual_dialog'
@@ -1303,15 +1688,19 @@ function actions.open_manual_stream_dialog()
     local function do_paste()
         local clip = actions.get_clipboard_text()
         if clip and clip ~= '' then
-            clip = clip:gsub('[\r\n%s]+', '')
-            state.stream_input_text = (state.stream_input_text or '') .. clip
+            local cur = state.stream_input_text or ''
+            local sep = (cur ~= '' and cur:sub(-1) ~= '\n') and '\n' or ''
+            state.stream_input_text = cur .. sep .. clip
             actions.request_render()
         end
     end
     bind('Ctrl+v', 'iosd_sinp_paste1', do_paste)
     bind('Ctrl+V', 'iosd_sinp_paste2', do_paste)
     bind('Ctrl+ر', 'iosd_sinp_paste3', do_paste)
-    bind('SPACE', 'iosd_sinp_space', function() end)
+    bind('SPACE', 'iosd_sinp_space', function()
+        state.stream_input_text = (state.stream_input_text or '') .. ' '
+        actions.request_render()
+    end)
     bind('ANY_UNICODE', 'iosd_sinp_uni', function(ev)
         if ev and (ev.event == 'down' or ev.event == 'repeat') and ev.key_text and ev.key_text ~= '' then
             local b = ev.key_text:byte(1)
@@ -1326,14 +1715,22 @@ function actions.open_manual_stream_dialog()
     actions.request_render()
 end
 
-function actions.open_stream_dialog(url)
-    local u = url or actions.get_clipboard_url()
-    if not u then
+function actions.open_stream_dialog(url_or_list)
+    local urls
+    if type(url_or_list) == 'table' then
+        urls = url_or_list
+    elseif type(url_or_list) == 'string' then
+        urls = actions.parse_stream_urls(url_or_list)
+    else
+        urls = actions.get_clipboard_urls()
+    end
+    if not urls or #urls == 0 then
         actions.open_manual_stream_dialog()
         return
     end
     actions.stop_stream_input()
-    state.stream_dialog_url = u
+    state.stream_dialog_urls = urls
+    state.stream_dialog_url = urls[1]
     state.stream_dialog_vis = 1.0
     state.active_popup = 'stream_dialog'
     state.target_vis = 1.0
@@ -1342,30 +1739,135 @@ function actions.open_stream_dialog(url)
     actions.request_render()
 end
 
-function actions.play_stream_url(url)
-    local clean = U.trim(url or '')
-    if not is_stream_url(clean) then
+function actions.play_stream_urls(urls, hist_entry)
+    if not urls or #urls == 0 then
         actions.toast('⚠ ' .. I18N.t(state, 'toast_bad_url'), 2200)
         return
     end
     actions.stop_stream_input()
     state.stream_dialog_url = nil
+    state.stream_dialog_urls = nil
     state.stream_input_text = nil
     state.stream_dialog_vis = 0.0
     state.active_popup = nil
     state.from_find = false
+    state.find_episodes = nil
+    state.current_find_ep = nil
+
+    -- Match or create history entry (keep max 3 recent)
+    local sid = (hist_entry and hist_entry.id) or make_stream_id(urls)
+    local entry = nil
+    for i, item in ipairs(state.stream_history or {}) do
+        if item.id == sid then
+            entry = table.remove(state.stream_history, i)
+            break
+        end
+    end
+    if not entry then
+        local base_t = url_display_name(urls[1])
+        local _, show_guess = U.clean_release_filename(base_t)
+        local disp_title = (#urls > 1 and show_guess and show_guess ~= '') and show_guess or base_t
+        if not disp_title or disp_title == '' then
+            disp_title = (#urls > 1) and 'Stream Playlist' or 'Stream'
+        end
+        entry = {
+            id = sid,
+            title = disp_title,
+            urls = urls,
+            url_names = {},
+            last_index = 1,
+            last_time = 0,
+            ext_subs = {},
+            updated_at = os.time(),
+        }
+    else
+        entry.urls = urls
+        entry.updated_at = os.time()
+        if type(entry.url_names) == 'table' then
+            for u, n in pairs(entry.url_names) do
+                if n and n ~= '' then state.stream_url_names[u] = n end
+            end
+        end
+    end
+    local resume_idx = U.clamp(1, tonumber(entry.last_index) or 1, #urls)
+    local resume_url = urls[resume_idx]
+
+    -- Sort immediately if all URL names are already known/cached
+    local all_named = (#urls > 1)
+    if all_named then
+        for _, u in ipairs(urls) do
+            if url_display_name(u) == '' then
+                all_named = false
+                break
+            end
+        end
+    end
+    if all_named then
+        local keys, k2u = {}, {}
+        for i, u in ipairs(urls) do
+            local k = url_display_name(u) .. '\0' .. tostring(i)
+            keys[#keys + 1] = k
+            k2u[k] = u
+        end
+        U.natsort(keys)
+        local sorted_urls = {}
+        for i, k in ipairs(keys) do
+            sorted_urls[i] = k2u[k]
+            if sorted_urls[i] == resume_url then
+                resume_idx = i
+            end
+        end
+        urls = sorted_urls
+        entry.urls = urls
+        entry.last_index = resume_idx
+    end
+
+    for _, u in ipairs(urls) do
+        if url_display_name(u) == '' then
+            probe_stream_url_name(u)
+        end
+    end
+    table.insert(state.stream_history, 1, entry)
+    normalize_stream_history()
+    save_stream_history()
+
+    state.active_stream_session = entry
+    local resume_t = tonumber(entry.last_time) or 0
+    state.pending_stream_resume = {
+        index = resume_idx,
+        time = resume_t,
+        aid = entry.aid,
+    }
+
     state.stream_opening = true
     state.stream_loading = true
     start_anim()
-    actions.toast('🔗 ' .. I18N.t(state, 'toast_stream_open'), 2000)
-    mp.commandv('loadfile', clean, 'replace')
+    if resume_t > 5 or resume_idx > 1 then
+        actions.toast('🔗 ' .. I18N.t(state, 'toast_resumed'), 2200)
+    else
+        actions.toast('🔗 ' .. I18N.t(state, 'toast_stream_open'), 2000)
+    end
+
+    mp.commandv('loadfile', urls[1], 'replace')
+    for i = 2, #urls do
+        mp.commandv('loadfile', urls[i], 'append')
+    end
+    if #urls > 1 and resume_idx > 1 then
+        mp.commandv('playlist-play-index', resume_idx - 1)
+    end
     mp.set_property_bool('pause', false)
     actions.request_render()
+end
+
+function actions.play_stream_url(raw)
+    local urls = actions.parse_stream_urls(raw)
+    actions.play_stream_urls(urls)
 end
 
 function actions.close_stream_dialog()
     actions.stop_stream_input()
     state.stream_dialog_url = nil
+    state.stream_dialog_urls = nil
     state.stream_input_text = nil
     state.stream_dialog_vis = 0.0
     if state.active_popup == 'stream_dialog' or state.active_popup == 'stream_manual_dialog' then
@@ -1714,19 +2216,26 @@ end
 
 local idle_clip_checked = false
 mp.observe_property('idle-active', 'bool', function(_, idle)
+    state.idle = (idle == true)
     if idle and not idle_clip_checked then
         idle_clip_checked = true
         mp.add_timeout(0.25, function()
-            if mp.get_property_bool('idle-active', false) then
-                local u = actions.get_clipboard_url()
-                if u then
-                    actions.open_stream_dialog(u)
+            if mp.get_property_bool('idle-active', false) and not state.active_popup then
+                local urls = actions.get_clipboard_urls()
+                if #urls > 0 then
+                    actions.open_stream_dialog(urls)
+                else
+                    actions.open_manual_stream_dialog()
                 end
             end
         end)
     elseif not idle then
         idle_clip_checked = false
+        if state.active_popup == 'stream_dialog' or state.active_popup == 'stream_manual_dialog' then
+            actions.close_stream_dialog()
+        end
     end
+    actions.request_render()
 end)
 
 function actions.toggle_osd_style()
@@ -2249,7 +2758,7 @@ local function is_movie_context(cur_path, raw_title)
     return false
 end
 
-local function refresh_episodes()
+refresh_episodes = function()
     local cur_path = mp.get_property('path') or ""
     local live_title = mp.get_property('media-title') or ""
     state.file_path = cur_path
@@ -2325,8 +2834,30 @@ local function refresh_episodes()
         local eps = {}
         local cur_i = (pl_pos >= 0 and pl_pos < #pl) and (pl_pos + 1) or 1
         for i, item in ipairs(pl) do
-            local _, fname = U.split_path(item.filename)
-            local raw_t = item.title or (fname and fname:gsub("%.[^%.]+$", "")) or ("Episode " .. i)
+            local full_fn = item.filename or ''
+            local resolved_name = state.stream_url_names[full_fn]
+            local raw_t = nil
+            if resolved_name and resolved_name ~= '' then
+                raw_t = resolved_name
+            elseif item.title and item.title ~= '' and not is_generic_endpoint_name(item.title) then
+                raw_t = item.title
+            else
+                local fname_src = full_fn
+                if fname_src:find('://') then
+                    fname_src = fname_src:gsub('[%?#].*$', ''):gsub('/+$', '')
+                end
+                local _, fname = U.split_path(fname_src)
+                if fname then fname = U.url_decode(fname) end
+                local stem = (fname and fname ~= '') and fname:gsub("%.[^%.]+$", "") or ""
+                if not is_generic_endpoint_name(stem) then
+                    raw_t = stem
+                else
+                    raw_t = "Episode " .. i
+                    if full_fn:find('^https?://') then
+                        probe_stream_url_name(full_fn)
+                    end
+                end
+            end
             local is_cur = (pl_pos >= 0) and (i == cur_i) or (item.current == true)
             local c_title = U.clean_drawer_episode_title(raw_t, i, state.series_name)
             -- If current episode has a richer internal MKV title (e.g. "Lamentis") than generic "Episode X", use it!
@@ -2556,6 +3087,18 @@ mp.add_forced_key_binding('MBTN_LEFT_DBL', 'ios_osd_mbtn_left_dbl', function()
     mp.command('cycle fullscreen')
 end)
 
+mp.add_forced_key_binding('MBTN_RIGHT', 'ios_osd_mbtn_right', function()
+    if state.vis > 0.05 or state.active_popup or state.drawer_open then
+        for i = #hitboxes, 1, -1 do
+            local h = hitboxes[i]
+            if h.on_right_click and U.in_rect(state.mouse_x, state.mouse_y, h.rect) then
+                h.on_right_click()
+                return
+            end
+        end
+    end
+end)
+
 mp.add_forced_key_binding('WHEEL_UP', 'ios_osd_wheel_up', function()
     local sc = state.ui_scale or 1.0
     if state.active_popup == 'shortcuts' and U.in_rect(state.mouse_x, state.mouse_y, state.popup_rect) then
@@ -2629,6 +3172,9 @@ local last_rendered_sec = -1
 mp.observe_property('playback-time', 'number', function(_, v)
     local t = v or 0
     state.time = t
+    if state.active_stream_session then
+        update_stream_session_progress(false)
+    end
     local seg_changed = check_skip_segment(t)
     local sec_int = math.floor(t)
     if seg_changed or (state.vis > 0.01 and sec_int ~= last_rendered_sec) then
@@ -2825,6 +3371,10 @@ mp.observe_property('path', 'string', function() refresh_episodes(); actions.req
 mp.observe_property('video-params', 'native', function() update_media_info(); if state.vis > 0.01 then actions.request_render() end end)
 
 mp.register_event('start-file', function()
+    state.idle = false
+    if state.active_popup == 'stream_dialog' or state.active_popup == 'stream_manual_dialog' then
+        actions.close_stream_dialog()
+    end
     local p = mp.get_property('path') or ''
     if p:find('://') then
         state.stream_opening = true
@@ -2896,11 +3446,46 @@ mp.register_event('file-loaded', function()
         tostring(state.media_title),
         state.current_find_ep and (tostring(state.current_find_ep.header_line) .. " | " .. tostring(state.current_find_ep.clean_title)) or "nil"
     ))
+    -- Apply pending stream resume (position, audio track) and auto-load saved external subtitles
+    local sess = state.active_stream_session
+    if sess then
+        sort_stream_playlist()
+        refresh_episodes()
+        local cur_idx = math.max(1, state.current_ep_index or 1)
+        local pl_pos = mp.get_property_number('playlist-pos', -1)
+        if pl_pos and pl_pos >= 0 then cur_idx = pl_pos + 1 end
+        local idx_k = tostring(cur_idx)
+        local saved_subs = sess.ext_subs and sess.ext_subs[idx_k]
+        if type(saved_subs) == 'table' then
+            for _, sp in ipairs(saved_subs) do
+                if utils.file_info(sp) then
+                    mp.commandv('sub-add', sp, 'select')
+                end
+            end
+        end
+        local pend = state.pending_stream_resume
+        if pend and pend.index == cur_idx then
+            state.pending_stream_resume = nil
+            if pend.time and pend.time > 5 then
+                mp.add_timeout(0.35, function()
+                    mp.commandv('seek', pend.time, 'absolute+exact')
+                end)
+            end
+            if pend.aid and pend.aid ~= '' then
+                mp.set_property('aid', pend.aid)
+            end
+        end
+        update_stream_session_progress(true)
+    end
+
     wake_osd()
     actions.request_render()
 end)
 
 mp.register_event('shutdown', function()
+    if state.active_stream_session then
+        update_stream_session_progress(true)
+    end
     if last_applied_sub_margin ~= base_sub_margin_y then
         mp.set_property_number('sub-margin-y', base_sub_margin_y)
     end

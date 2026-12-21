@@ -267,8 +267,11 @@ function Menus.render(ass, state, actions)
     if state.active_popup == 'stream_manual_dialog' then
         local sc = state.ui_scale or 1.0
         local rtl = I18N.is_rtl(state)
-        local dw = math.floor(440 * sc)
-        local dh = math.floor(172 * sc)
+        local hist = state.stream_history or {}
+        local hist_cnt = math.min(6, #hist)
+        local hist_h = hist_cnt > 0 and (math.floor(30 * sc) + hist_cnt * math.floor(36 * sc)) or 0
+        local dw = math.floor(490 * sc)
+        local dh = math.floor(172 * sc) + hist_h
         local drect = {
             ax = math.floor((state.width - dw) / 2),
             ay = math.floor((state.height - dh) / 2),
@@ -297,16 +300,22 @@ function Menus.render(ass, state, actions)
             border = 1.2 * sc, border_color = '58A6FF', border_opacity = 0.55 * vis,
         })
         local inp = state.stream_input_text or ''
+        local parsed = actions.parse_stream_urls(inp)
         local has_inp = (inp ~= '')
-        local disp_u = has_inp and inp or I18N.t(state, 'stream_manual_ph')
-        if #disp_u > 50 then disp_u = '...' .. disp_u:sub(-47) end
-        UI.draw_text(ass, drect.ax + pad_d + math.floor(10 * sc), (u_ay + u_by) / 2, 4, U.ass_escape(disp_u .. (has_inp and '|' or '')), {
+        local disp_u
+        if #parsed > 1 then
+            disp_u = '✓  ' .. tostring(#parsed) .. ' ' .. I18N.t(state, 'links_ready')
+        else
+            disp_u = has_inp and inp:gsub('[\r\n]+', ' ') or I18N.t(state, 'stream_manual_ph')
+            if #disp_u > 52 then disp_u = '...' .. disp_u:sub(-49) end
+        end
+        UI.draw_text(ass, drect.ax + pad_d + math.floor(10 * sc), (u_ay + u_by) / 2, 4, U.ass_escape(disp_u .. ((has_inp and #parsed <= 1) and '|' or '')), {
             size = 12 * sc, color = has_inp and 'ffffff' or '888888', opacity = vis,
         })
         local b_gap = math.floor(10 * sc)
         local b_w = math.floor((dw - pad_d * 2 - b_gap) / 2)
-        local b_ay = drect.by - math.floor(46 * sc)
-        local b_by = drect.by - math.floor(14 * sc)
+        local b_ay = u_by + math.floor(14 * sc)
+        local b_by = b_ay + math.floor(34 * sc)
         local left_b  = {ax = drect.ax + pad_d, ay = b_ay, bx = drect.ax + pad_d + b_w, by = b_by}
         local right_b = {ax = left_b.bx + b_gap, ay = b_ay, bx = drect.bx - pad_d, by = b_by}
         local play_b   = rtl and right_b or left_b
@@ -330,14 +339,59 @@ function Menus.render(ass, state, actions)
             size = 12.5 * sc, color = 'ffffff', opacity = vis,
         })
         actions.register_hitbox(cancel_b, function() actions.close_stream_dialog() end)
+
+        if hist_cnt > 0 then
+            local hy = b_by + math.floor(14 * sc)
+            UI.draw_rect(ass, drect.ax + pad_d, hy, drect.bx - pad_d, hy + 1, {color = 'ffffff', opacity = 0.14 * vis})
+            hy = hy + math.floor(8 * sc)
+            UI.draw_text(ass, tx, hy, align, U.ass_escape(I18N.bidi(state, I18N.t(state, 'recent_streams'))), {
+                size = 11 * sc, bold = true, color = 'aaaaaa', opacity = 0.88 * vis,
+            })
+            hy = hy + math.floor(20 * sc)
+            for i = 1, hist_cnt do
+                local item = hist[i]
+                local hrect = {ax = drect.ax + pad_d, ay = hy, bx = drect.bx - pad_d, by = hy + math.floor(32 * sc)}
+                local hov = U.in_rect(state.mouse_x, state.mouse_y, hrect)
+                UI.draw_rect(ass, hrect.ax, hrect.ay, hrect.bx, hrect.by, {
+                    color = hov and '58A6FF' or '262422',
+                    opacity = (hov and 0.26 or 0.80) * vis,
+                    radius = math.floor(8 * sc),
+                    border = 1 * sc, border_color = (hov or item.pinned) and '58A6FF' or 'ffffff',
+                    border_opacity = ((hov or item.pinned) and 0.60 or 0.12) * vis,
+                })
+                local n_urls = item.urls and #item.urls or 1
+                local d_str = item.updated_at and os.date('%d/%m', item.updated_at) or ''
+                local meta = (n_urls > 1 and ('EP ' .. tostring(item.last_index or 1) .. '/' .. tostring(n_urls) .. ' • ') or '')
+                    .. U.format_time(item.last_time or 0)
+                    .. (d_str ~= '' and (' • ' .. d_str) or '')
+                local icon = item.pinned and '★ ' or (n_urls > 1 and '📺 ' or '🔗 ')
+                local lbl = icon .. (item.title or 'Stream')
+                if #lbl > 30 then lbl = lbl:sub(1, 27) .. '...' end
+                UI.draw_text(ass, hrect.ax + math.floor(10 * sc), (hrect.ay + hrect.by) / 2, 4, U.ass_escape(lbl), {
+                    size = 11.5 * sc, bold = (hov or item.pinned), color = 'ffffff', opacity = vis,
+                })
+                UI.draw_text(ass, hrect.bx - math.floor(10 * sc), (hrect.ay + hrect.by) / 2, 6, U.ass_escape(meta), {
+                    size = 10.5 * sc, bold = true, color = '58A6FF', opacity = 0.92 * vis,
+                })
+                actions.register_hitbox(hrect, function()
+                    actions.play_stream_urls(item.urls, item)
+                end, function()
+                    actions.open_stream_history_ctx(item)
+                end)
+                hy = hy + math.floor(36 * sc)
+            end
+        end
         return
     end
 
     if state.active_popup == 'stream_dialog' and state.stream_dialog_url then
         local sc = state.ui_scale or 1.0
         local rtl = I18N.is_rtl(state)
-        local dw = math.floor(420 * sc)
-        local dh = math.floor(168 * sc)
+        local hist = state.stream_history or {}
+        local hist_cnt = math.min(6, #hist)
+        local hist_h = hist_cnt > 0 and (math.floor(30 * sc) + hist_cnt * math.floor(36 * sc)) or 0
+        local dw = math.floor(490 * sc)
+        local dh = math.floor(168 * sc) + hist_h
         local drect = {
             ax = math.floor((state.width - dw) / 2),
             ay = math.floor((state.height - dh) / 2),
@@ -356,7 +410,9 @@ function Menus.render(ass, state, actions)
         UI.draw_text(ass, tx, drect.ay + math.floor(18 * sc), align, U.ass_escape(I18N.bidi(state, I18N.t(state, 'stream_dialog_t'))), {
             size = 15.5 * sc, bold = true, color = 'ffffff', opacity = vis,
         })
-        UI.draw_text(ass, tx, drect.ay + math.floor(44 * sc), align, U.ass_escape(I18N.bidi(state, I18N.t(state, 'stream_dialog_sub'))), {
+        local n_clip = state.stream_dialog_urls and #state.stream_dialog_urls or 1
+        local sub_k = (n_clip > 1) and 'stream_multi_sub' or 'stream_dialog_sub'
+        UI.draw_text(ass, tx, drect.ay + math.floor(44 * sc), align, U.ass_escape(I18N.bidi(state, I18N.t(state, sub_k))), {
             size = 12 * sc, color = 'aaaaaa', opacity = 0.90 * vis,
         })
         local u_ay = drect.ay + math.floor(70 * sc)
@@ -365,15 +421,15 @@ function Menus.render(ass, state, actions)
             color = '262422', opacity = 0.90 * vis, radius = math.floor(8 * sc),
             border = 1 * sc, border_color = 'ffffff', border_opacity = 0.14 * vis,
         })
-        local disp_u = state.stream_dialog_url
+        local disp_u = (n_clip > 1) and ('📺  ' .. tostring(n_clip) .. ' ' .. I18N.t(state, 'links_ready')) or state.stream_dialog_url
         if #disp_u > 52 then disp_u = disp_u:sub(1, 49) .. '...' end
         UI.draw_text(ass, (drect.ax + drect.bx) / 2, (u_ay + u_by) / 2, 5, U.ass_escape(disp_u), {
             size = 11.5 * sc, color = '58A6FF', opacity = vis,
         })
         local b_gap = math.floor(10 * sc)
         local b_w = math.floor((dw - pad_d * 2 - b_gap) / 2)
-        local b_ay = drect.by - math.floor(46 * sc)
-        local b_by = drect.by - math.floor(14 * sc)
+        local b_ay = u_by + math.floor(14 * sc)
+        local b_by = b_ay + math.floor(34 * sc)
         local left_b  = {ax = drect.ax + pad_d, ay = b_ay, bx = drect.ax + pad_d + b_w, by = b_by}
         local right_b = {ax = left_b.bx + b_gap, ay = b_ay, bx = drect.bx - pad_d, by = b_by}
         local play_b   = rtl and right_b or left_b
@@ -386,7 +442,7 @@ function Menus.render(ass, state, actions)
         UI.draw_text(ass, (play_b.ax + play_b.bx) / 2, (play_b.ay + play_b.by) / 2, 5, U.ass_escape(I18N.t(state, 'stream_play')), {
             size = 12.5 * sc, bold = true, color = '12100E', opacity = vis,
         })
-        actions.register_hitbox(play_b, function() actions.play_stream_url(state.stream_dialog_url) end)
+        actions.register_hitbox(play_b, function() actions.play_stream_urls(state.stream_dialog_urls or {state.stream_dialog_url}) end)
 
         local c_hov = U.in_rect(state.mouse_x, state.mouse_y, cancel_b)
         UI.draw_rect(ass, cancel_b.ax, cancel_b.ay, cancel_b.bx, cancel_b.by, {
@@ -397,6 +453,123 @@ function Menus.render(ass, state, actions)
             size = 12.5 * sc, color = 'ffffff', opacity = vis,
         })
         actions.register_hitbox(cancel_b, function() actions.close_stream_dialog() end)
+
+        if hist_cnt > 0 then
+            local hy = b_by + math.floor(14 * sc)
+            UI.draw_rect(ass, drect.ax + pad_d, hy, drect.bx - pad_d, hy + 1, {color = 'ffffff', opacity = 0.14 * vis})
+            hy = hy + math.floor(8 * sc)
+            UI.draw_text(ass, tx, hy, align, U.ass_escape(I18N.bidi(state, I18N.t(state, 'recent_streams'))), {
+                size = 11 * sc, bold = true, color = 'aaaaaa', opacity = 0.88 * vis,
+            })
+            hy = hy + math.floor(20 * sc)
+            for i = 1, hist_cnt do
+                local item = hist[i]
+                local hrect = {ax = drect.ax + pad_d, ay = hy, bx = drect.bx - pad_d, by = hy + math.floor(32 * sc)}
+                local hov = U.in_rect(state.mouse_x, state.mouse_y, hrect)
+                UI.draw_rect(ass, hrect.ax, hrect.ay, hrect.bx, hrect.by, {
+                    color = hov and '58A6FF' or '262422',
+                    opacity = (hov and 0.26 or 0.80) * vis,
+                    radius = math.floor(8 * sc),
+                    border = 1 * sc, border_color = (hov or item.pinned) and '58A6FF' or 'ffffff',
+                    border_opacity = ((hov or item.pinned) and 0.60 or 0.12) * vis,
+                })
+                local n_urls = item.urls and #item.urls or 1
+                local d_str = item.updated_at and os.date('%d/%m', item.updated_at) or ''
+                local meta = (n_urls > 1 and ('EP ' .. tostring(item.last_index or 1) .. '/' .. tostring(n_urls) .. ' • ') or '')
+                    .. U.format_time(item.last_time or 0)
+                    .. (d_str ~= '' and (' • ' .. d_str) or '')
+                local icon = item.pinned and '★ ' or (n_urls > 1 and '📺 ' or '🔗 ')
+                local lbl = icon .. (item.title or 'Stream')
+                if #lbl > 30 then lbl = lbl:sub(1, 27) .. '...' end
+                UI.draw_text(ass, hrect.ax + math.floor(10 * sc), (hrect.ay + hrect.by) / 2, 4, U.ass_escape(lbl), {
+                    size = 11.5 * sc, bold = (hov or item.pinned), color = 'ffffff', opacity = vis,
+                })
+                UI.draw_text(ass, hrect.bx - math.floor(10 * sc), (hrect.ay + hrect.by) / 2, 6, U.ass_escape(meta), {
+                    size = 10.5 * sc, bold = true, color = '58A6FF', opacity = 0.92 * vis,
+                })
+                actions.register_hitbox(hrect, function()
+                    actions.play_stream_urls(item.urls, item)
+                end, function()
+                    actions.open_stream_history_ctx(item)
+                end)
+                hy = hy + math.floor(36 * sc)
+            end
+        end
+        return
+    end
+
+    if state.active_popup == 'stream_ctx_dialog' and state.stream_ctx_item then
+        local sc = state.ui_scale or 1.0
+        local item = state.stream_ctx_item
+        local dw = math.floor(310 * sc)
+        local dh = math.floor(174 * sc)
+        local drect = {
+            ax = math.floor((state.width - dw) / 2),
+            ay = math.floor((state.height - dh) / 2),
+            bx = math.floor((state.width + dw) / 2),
+            by = math.floor((state.height + dh) / 2),
+        }
+        state.popup_rect = drect
+        UI.draw_rect(ass, 0, 0, state.width, state.height, {color = '000000', opacity = 0.55 * vis})
+        UI.draw_rect(ass, drect.ax, drect.ay, drect.bx, drect.by, {
+            color = '161210', opacity = 0.97 * vis, radius = math.floor(16 * sc),
+            border = 1.2 * sc, border_color = 'ffffff', border_opacity = 0.24 * vis,
+        })
+        local pad_d = math.floor(18 * sc)
+        local title = item.title or 'Stream'
+        if #title > 30 then title = title:sub(1, 27) .. '...' end
+        UI.draw_text(ass, (drect.ax + drect.bx) / 2, drect.ay + math.floor(22 * sc), 5, U.ass_escape(title), {
+            size = 13.5 * sc, bold = true, color = 'ffffff', opacity = vis,
+        })
+        local by = drect.ay + math.floor(46 * sc)
+        local bh = math.floor(34 * sc)
+        local bgap = math.floor(8 * sc)
+
+        local pin_b = {ax = drect.ax + pad_d, ay = by, bx = drect.bx - pad_d, by = by + bh}
+        local pin_hov = U.in_rect(state.mouse_x, state.mouse_y, pin_b)
+        UI.draw_rect(ass, pin_b.ax, pin_b.ay, pin_b.bx, pin_b.by, {
+            color = 'ffffff', opacity = (pin_hov and 0.96 or 0.86) * vis, radius = math.floor(9 * sc),
+        })
+        UI.draw_text(ass, (pin_b.ax + pin_b.bx) / 2, (pin_b.ay + pin_b.by) / 2, 5,
+            U.ass_escape(I18N.bidi(state, I18N.t(state, item.pinned and 'stream_ctx_unpin' or 'stream_ctx_pin'))), {
+            size = 12 * sc, bold = true, color = '12100E', opacity = vis,
+        })
+        actions.register_hitbox(pin_b, function()
+            actions.toggle_stream_favorite(item.id)
+            actions.close_stream_history_ctx()
+        end)
+
+        by = by + bh + bgap
+        local del_b = {ax = drect.ax + pad_d, ay = by, bx = drect.bx - pad_d, by = by + bh}
+        local del_hov = U.in_rect(state.mouse_x, state.mouse_y, del_b)
+        UI.draw_rect(ass, del_b.ax, del_b.ay, del_b.bx, del_b.by, {
+            color = del_hov and '3A3AE5' or '222266', opacity = (del_hov and 0.95 or 0.85) * vis,
+            radius = math.floor(9 * sc),
+            border = 1 * sc, border_color = '5555FF', border_opacity = 0.55 * vis,
+        })
+        UI.draw_text(ass, (del_b.ax + del_b.bx) / 2, (del_b.ay + del_b.by) / 2, 5,
+            U.ass_escape(I18N.bidi(state, I18N.t(state, 'stream_ctx_delete'))), {
+            size = 12 * sc, bold = true, color = 'ffffff', opacity = vis,
+        })
+        actions.register_hitbox(del_b, function()
+            actions.delete_stream_history_item(item.id)
+            actions.close_stream_history_ctx()
+        end)
+
+        by = by + bh + bgap
+        local can_b = {ax = drect.ax + pad_d, ay = by, bx = drect.bx - pad_d, by = by + bh}
+        local can_hov = U.in_rect(state.mouse_x, state.mouse_y, can_b)
+        UI.draw_rect(ass, can_b.ax, can_b.ay, can_b.bx, can_b.by, {
+            color = 'ffffff', opacity = (can_hov and 0.22 or 0.12) * vis, radius = math.floor(9 * sc),
+            border = 1 * sc, border_color = 'ffffff', border_opacity = 0.20 * vis,
+        })
+        UI.draw_text(ass, (can_b.ax + can_b.bx) / 2, (can_b.ay + can_b.by) / 2, 5,
+            U.ass_escape(I18N.t(state, 'stream_cancel')), {
+            size = 12 * sc, color = 'ffffff', opacity = vis,
+        })
+        actions.register_hitbox(can_b, function()
+            actions.close_stream_history_ctx()
+        end)
         return
     end
 
@@ -1091,6 +1264,7 @@ function Menus.render(ass, state, actions)
                 action = function()
                     local full_p = utils.join_path(dir, s)
                     mp.commandv('sub-add', full_p, 'select', s)
+                    actions.record_stream_ext_sub(full_p)
                     actions.toast('💬 ' .. I18N.t(state, 'toast_sub_loaded') .. ': ' .. s, 1800)
                     state.active_popup = nil
                     actions.request_render()
@@ -1229,6 +1403,14 @@ function Menus.render(ass, state, actions)
                 actions.request_render()
             end
         }
+        if state.idle then
+            items[#items + 1] = {
+                left = "📂  " .. I18N.t(state, 'opt_load_file'),
+                pill = "FILE",
+                tone = 'on',
+                action = function() actions.open_local_file_picker() end
+            }
+        end
     end
 
     local sc = state.ui_scale or 1.0
