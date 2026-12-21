@@ -1,0 +1,17 @@
+# Logs & runtime cache
+*.log
+*.bak
+.project_backup/
+
+# Patch & helper scripts
+updateMAX.py
+patch.txt
+full_project_dump.txt
+
+# Personal state & presets
+iosd_auto_skip.json
+iosd_presets.json
+watch_later/
+
+# OS junk
+.DS_Store
