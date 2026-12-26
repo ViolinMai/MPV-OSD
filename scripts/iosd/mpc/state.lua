@@ -117,6 +117,7 @@ local DEFAULTS = {
         info     = false,
         stats    = false,
     },
+    layout_presets = {},
 
     -- Player -> Mouse
     mouse_click       = 'play_pause',
@@ -170,6 +171,7 @@ data.mouse_inside        = false
 data.top_hover_vis       = false
 data.bot_hover_vis       = false
 data.pl_hover_vis        = false
+data.pl_pinned           = false
 
 data.open_top_menu       = nil
 data.ctx_menu            = nil
@@ -200,6 +202,16 @@ data.opt_dropdown               = nil
 data.opt_slider_drag            = nil
 data.opt_focus_input            = nil
 data.opt_scroll_y               = 0
+data.opt_tree_scroll_y          = 0
+data.opt_tree_rect              = nil
+data.opt_tb_cur_scroll          = 0
+data.opt_tb_avail_scroll        = 0
+data.opt_tb_cur_rect            = nil
+data.opt_tb_avail_rect          = nil
+data.opt_preset_name            = ''
+data.opt_selected_preset_idx    = nil
+data.opt_preset_scroll          = 0
+data.opt_preset_list_rect       = nil
 data.opt_pane_rect              = nil
 data.opt_selected_key_idx       = nil
 data.opt_selected_cur_btn       = nil
@@ -256,6 +268,16 @@ local function load_all()
                             if type(pv) == 'boolean' then cp[pk] = pv end
                         end
                         data.custom_preset = cp
+                    end
+                elseif k == 'layout_presets' then
+                    if type(v) == 'table' then
+                        local clean = {}
+                        for _, pr in ipairs(v) do
+                            if type(pr) == 'table' and type(pr.name) == 'string' and pr.name ~= '' then
+                                clean[#clean + 1] = copy_table(pr)
+                            end
+                        end
+                        data.layout_presets = clean
                     end
                 elseif type(v) == type(def) then
                     data[k] = v
@@ -368,6 +390,74 @@ function State.close_menus()
     data.ctx_menu = nil
     data.submenu_path = {}
     data.menu_rects = {}
+end
+
+local LAYOUT_BOOL_KEYS = {
+    'show_menu', 'show_seekbar', 'show_controls', 'show_status',
+    'show_info', 'show_stats', 'show_playlist', 'show_vol_pct',
+}
+
+function State.save_layout_preset(name, src)
+    name = tostring(name or ''):match('^%s*(.-)%s*$')
+    if name == '' then return nil end
+    src = src or data
+    local entry = {name = name}
+    for _, k in ipairs(LAYOUT_BOOL_KEYS) do
+        entry[k] = (src[k] == true)
+    end
+    entry.toolbar_buttons = copy_array(src.toolbar_buttons or DEFAULT_TOOLBAR_BUTTONS)
+    entry.toolbar_align = src.toolbar_align or 'left'
+    entry.toolbar_scale = tonumber(src.toolbar_scale) or 28
+
+    local list = data.layout_presets or {}
+    local idx = nil
+    for i, existing in ipairs(list) do
+        if existing.name:lower() == name:lower() then
+            list[i] = entry
+            idx = i
+            break
+        end
+    end
+    if not idx then
+        list[#list + 1] = entry
+        idx = #list
+    end
+    data.layout_presets = list
+    State.save_ui()
+    return idx, entry
+end
+
+function State.apply_layout_preset(preset)
+    if type(preset) ~= 'table' then return false end
+    for _, k in ipairs(LAYOUT_BOOL_KEYS) do
+        if preset[k] ~= nil then
+            data[k] = (preset[k] == true)
+        end
+    end
+    if type(preset.toolbar_buttons) == 'table' and #preset.toolbar_buttons > 0 then
+        data.toolbar_buttons = copy_array(preset.toolbar_buttons)
+    end
+    if preset.toolbar_align and ENUM_VALID.toolbar_align[preset.toolbar_align] then
+        data.toolbar_align = preset.toolbar_align
+    end
+    if preset.toolbar_scale then
+        data.toolbar_scale = math.max(20, math.min(48, tonumber(preset.toolbar_scale) or 28))
+    end
+    data.pl_pinned = (data.show_playlist == true)
+    data.pl_hover_vis = (data.show_playlist == true)
+    State.save_ui()
+    return true
+end
+
+function State.delete_layout_preset(idx)
+    local list = data.layout_presets or {}
+    if idx and idx >= 1 and idx <= #list then
+        table.remove(list, idx)
+        data.layout_presets = list
+        State.save_ui()
+        return true
+    end
+    return false
 end
 
 load_all()

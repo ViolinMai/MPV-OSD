@@ -15,7 +15,7 @@ end
 Controls.ALL_BUTTON_IDS = {
     'play_pause', 'stop', 'prev', 'rw', 'ff', 'next', 'frame_step',
     'audio_track', 'sub_track', 'open_file', 'options', 'fullscreen',
-    'playlist', 'repeat', 'jump_back', 'jump_fwd', 'properties', 'screenshot', 'exit',
+    'playlist', 'episodes', 'repeat', 'jump_back', 'jump_fwd', 'properties', 'screenshot', 'exit',
 }
 
 local BTN_META = {
@@ -32,6 +32,7 @@ local BTN_META = {
     options     = {icon = 'options_sliders', label_key = 'btn_options'},
     fullscreen  = {icon = 'fullscreen',      label_key = 'btn_fullscreen'},
     playlist    = {icon = 'playlist_icon',   label_key = 'btn_playlist'},
+    episodes    = {icon = 'playlist_icon',   label_key = 'btn_episodes'},
     ['repeat']  = {icon = 'repeat_icon',     label_key = 'btn_repeat'},
     jump_back   = {icon = 'jump_back',       label_key = 'btn_jump_back'},
     jump_fwd    = {icon = 'jump_fwd',        label_key = 'btn_jump_fwd'},
@@ -69,10 +70,11 @@ local function build_button_spec(id, state, mstate, actions)
         return {icon = 'stop', enabled = has_media, tooltip = MI.t(mstate, 'btn_stop') .. ' (.)', action = function() MA.stop_playback(mstate, state, actions) end}
     elseif id == 'prev' then
         return {
-            icon = 'prev', enabled = has_media and (has_eps or has_chs), tooltip = MI.t(mstate, 'btn_prev'),
+            icon = 'prev', enabled = has_media, tooltip = MI.t(mstate, 'btn_prev'),
             action = function()
                 if has_eps then actions.navigate_episode(-1)
-                elseif has_chs then mp.commandv('add', 'chapter', -1) end
+                elseif has_chs then mp.commandv('add', 'chapter', -1)
+                else mp.commandv('seek', 0, 'absolute') end
             end,
         }
     elseif id == 'rw' then
@@ -90,44 +92,143 @@ local function build_button_spec(id, state, mstate, actions)
     elseif id == 'frame_step' then
         return {icon = 'frame_step', enabled = has_media, tooltip = MI.t(mstate, 'btn_frame_step'), action = function() mp.command('frame-step'); actions.request_render() end}
     elseif id == 'audio_track' then
-        return {icon = 'audio_tracks', enabled = has_media, tooltip = MI.t(mstate, 'btn_audio_track'), action = function() mp.command('cycle audio'); actions.request_render() end}
+        return {
+            icon = 'audio_tracks', enabled = has_media, tooltip = MI.t(mstate, 'btn_audio_track'),
+            action = function(rect)
+                mstate.open_top_menu = nil
+                mstate.submenu_path = {}
+                local rtl = MI.is_rtl(mstate)
+                mstate.ctx_menu = {
+                    x = rtl and rect.bx or rect.ax,
+                    y = rect.ay - 4,
+                    kind = 'audio_tracks',
+                    anchor_bottom = true,
+                }
+                actions.request_render()
+            end,
+            right_action = function()
+                mp.command('cycle audio')
+                actions.request_render()
+            end,
+        }
     elseif id == 'sub_track' then
-        return {icon = 'sub_tracks', enabled = has_media, tooltip = MI.t(mstate, 'btn_sub_track'), action = function() mp.command('no-osd cycle sub'); actions.request_render() end}
+        return {
+            icon = 'sub_tracks', enabled = has_media, tooltip = MI.t(mstate, 'btn_sub_track'),
+            action = function(rect)
+                mstate.open_top_menu = nil
+                mstate.submenu_path = {}
+                local rtl = MI.is_rtl(mstate)
+                mstate.ctx_menu = {
+                    x = rtl and rect.bx or rect.ax,
+                    y = rect.ay - 4,
+                    kind = 'sub_tracks',
+                    anchor_bottom = true,
+                }
+                actions.request_render()
+            end,
+            right_action = function()
+                mp.command('no-osd cycle sub-visibility')
+                actions.request_render()
+            end,
+        }
     elseif id == 'open_file' then
-        return {icon = 'open_file', enabled = true, tooltip = MI.t(mstate, 'btn_open_file'), action = function() MA.open_file_picker(mstate, state, actions) end}
+        return {
+            icon = 'open_file', enabled = true, tooltip = MI.t(mstate, 'btn_open_file'),
+            action = function()
+                local MState = require('mpc/state')
+                MState.close_menus()
+                MA.open_file_picker(mstate, state, actions)
+            end,
+        }
     elseif id == 'options' then
-        return {icon = 'options_sliders', enabled = true, tooltip = MI.t(mstate, 'btn_options'), action = function() if dialog_opener then dialog_opener('options', state, mstate, actions) end end}
+        return {
+            icon = 'options_sliders', enabled = true, tooltip = MI.t(mstate, 'btn_options'),
+            action = function()
+                local MState = require('mpc/state')
+                MState.close_menus()
+                if dialog_opener then dialog_opener('options', state, mstate, actions) end
+            end,
+        }
     elseif id == 'fullscreen' then
-        return {icon = 'fullscreen', enabled = true, tooltip = MI.t(mstate, 'btn_fullscreen') .. ' (F11)', action = function() mp.command('cycle fullscreen') end}
+        return {
+            icon = 'fullscreen', enabled = true, active = (state.fullscreen == true),
+            tooltip = MI.t(mstate, 'btn_fullscreen') .. ' (F11)',
+            action = function() mp.command('cycle fullscreen') end,
+        }
     elseif id == 'playlist' then
         return {
-            icon = 'playlist_icon', enabled = true, tooltip = MI.t(mstate, 'btn_playlist'),
+            icon = 'playlist_icon', enabled = true, active = (mstate.show_playlist == true),
+            tooltip = MI.t(mstate, 'btn_playlist'),
             action = function()
                 local MState = require('mpc/state')
                 mstate.show_playlist = not mstate.show_playlist
+                mstate.pl_pinned = mstate.show_playlist
+                mstate.pl_hover_vis = mstate.show_playlist
                 MState.save_ui()
                 actions.request_render()
             end,
         }
-    elseif id == 'repeat' then
+    elseif id == 'episodes' then
         return {
-            icon = 'repeat_icon', enabled = has_media, tooltip = MI.t(mstate, 'btn_repeat'),
+            icon = 'playlist_icon', enabled = true, active = (state.drawer_open == true or mstate.show_playlist == true),
+            tooltip = MI.t(mstate, 'btn_episodes'),
             action = function()
-                local prop = (mstate.repeat_mode == 'file') and 'loop-file' or 'loop-playlist'
-                local cur = mp.get_property_native(prop)
-                local on = (cur == true or cur == 'inf' or cur == 'yes')
-                mp.set_property(prop, on and 'no' or 'inf')
+                if state.episodes and #state.episodes > 1 and actions.toggle_drawer then
+                    actions.toggle_drawer()
+                else
+                    local MState = require('mpc/state')
+                    mstate.show_playlist = not mstate.show_playlist
+                    mstate.pl_pinned = mstate.show_playlist
+                    mstate.pl_hover_vis = mstate.show_playlist
+                    MState.save_ui()
+                    actions.request_render()
+                end
+            end,
+        }
+    elseif id == 'repeat' then
+        local prop = (mstate.repeat_mode == 'file') and 'loop-file' or 'loop-playlist'
+        local cur = mp.get_property_native(prop)
+        local is_on = (cur == true or cur == 'inf' or cur == 'yes')
+        return {
+            icon = 'repeat_icon', enabled = has_media, active = is_on, tooltip = MI.t(mstate, 'btn_repeat'),
+            action = function()
+                mp.set_property(prop, is_on and 'no' or 'inf')
+                MA.set_status(mstate, MI.t(mstate, is_on and 'msg_repeat_off' or 'msg_repeat_on'), 1500)
                 actions.request_render()
             end,
         }
     elseif id == 'jump_back' then
-        return {icon = 'jump_back', enabled = has_media, tooltip = MI.t(mstate, 'btn_jump_back'), action = function() mp.commandv('seek', -jmp_med, 'relative') end}
+        return {
+            icon = 'jump_back', enabled = has_media, tooltip = MI.t(mstate, 'btn_jump_back'),
+            action = function()
+                mp.commandv('seek', -jmp_med, 'relative+exact')
+                MA.set_status(mstate, string.format('-%ds', math.floor(jmp_med + 0.5)), 1200)
+                actions.request_render()
+            end,
+        }
     elseif id == 'jump_fwd' then
-        return {icon = 'jump_fwd', enabled = has_media, tooltip = MI.t(mstate, 'btn_jump_fwd'), action = function() mp.commandv('seek', jmp_med, 'relative') end}
+        return {
+            icon = 'jump_fwd', enabled = has_media, tooltip = MI.t(mstate, 'btn_jump_fwd'),
+            action = function()
+                mp.commandv('seek', jmp_med, 'relative+exact')
+                MA.set_status(mstate, string.format('+%ds', math.floor(jmp_med + 0.5)), 1200)
+                actions.request_render()
+            end,
+        }
     elseif id == 'properties' then
-        return {icon = 'props_icon', enabled = has_media, tooltip = MI.t(mstate, 'btn_properties'), action = function() if dialog_opener then dialog_opener('properties', state, mstate, actions) end end}
+        return {
+            icon = 'props_icon', enabled = has_media, tooltip = MI.t(mstate, 'btn_properties'),
+            action = function()
+                local MState = require('mpc/state')
+                MState.close_menus()
+                if dialog_opener then dialog_opener('properties', state, mstate, actions) end
+            end,
+        }
     elseif id == 'screenshot' then
-        return {icon = 'screenshot_icon', enabled = has_media, tooltip = MI.t(mstate, 'btn_screenshot'), action = function() actions.take_screenshot() end}
+        return {
+            icon = 'screenshot_icon', enabled = has_media, tooltip = MI.t(mstate, 'btn_screenshot'),
+            action = function() actions.take_screenshot() end,
+        }
     elseif id == 'exit' then
         return {icon = 'exit_x', enabled = true, tooltip = MI.t(mstate, 'btn_exit'), action = function() mp.command('quit') end}
     end
@@ -215,10 +316,13 @@ function Controls.render(ass, state, mstate, actions, ay)
                 }
             end
         end
-        local ic = not b.enabled and T.C.icon_disabled or (hov and T.C.icon_hover or T.C.icon)
+        local ic = not b.enabled and T.C.icon_disabled
+            or (b.active and T.C.accent or (hov and T.C.icon_hover or T.C.icon))
         MUI.draw_icon(ass, b.icon, (rect.ax + rect.bx) / 2, cy, icon_sz, ic, 1.0)
         if b.enabled then
-            actions.register_hitbox(rect, b.action)
+            local b_act = b.action
+            local r_snap = {ax = rect.ax, ay = rect.ay, bx = rect.bx, by = rect.by}
+            actions.register_hitbox(r_snap, function() b_act(r_snap) end, b.right_action)
         end
         x = x + btn_sz + btn_gap
     end

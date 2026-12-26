@@ -198,7 +198,7 @@ local function build_subtitles_file_sub(state, mstate, actions)
 end
 
 local function build_presets_sub(state, mstate, actions)
-    return {
+    local items = {
         {
             label = MI.t(mstate, 'preset_minimal'),
             action = function()
@@ -206,6 +206,7 @@ local function build_presets_sub(state, mstate, actions)
                 mstate.show_seekbar = false
                 mstate.show_controls = false
                 mstate.show_status = false
+                mstate.pl_pinned = false
                 MState.save_ui()
             end,
         },
@@ -216,6 +217,7 @@ local function build_presets_sub(state, mstate, actions)
                 mstate.show_seekbar = true
                 mstate.show_controls = false
                 mstate.show_status = true
+                mstate.pl_pinned = false
                 MState.save_ui()
             end,
         },
@@ -226,23 +228,34 @@ local function build_presets_sub(state, mstate, actions)
                 mstate.show_seekbar = true
                 mstate.show_controls = true
                 mstate.show_status = true
-                MState.save_ui()
-            end,
-        },
-        {
-            label = MI.t(mstate, 'preset_custom'),
-            action = function()
-                local cp = mstate.custom_preset or {}
-                mstate.show_menu = cp.menu == true
-                mstate.show_seekbar = cp.seekbar ~= false
-                mstate.show_controls = cp.controls ~= false
-                mstate.show_status = cp.status == true
-                mstate.show_info = cp.info == true
-                mstate.show_stats = cp.stats == true
+                mstate.pl_pinned = false
                 MState.save_ui()
             end,
         },
     }
+    local saved = mstate.layout_presets or {}
+    if #saved > 0 then
+        items[#items + 1] = sep()
+        for _, pr in ipairs(saved) do
+            local p = pr
+            items[#items + 1] = {
+                label = p.name,
+                action = function()
+                    MState.apply_layout_preset(p)
+                    MA.set_status(mstate, MI.t(mstate, 'msg_preset_saved') .. ': ' .. tostring(p.name), 1800)
+                end,
+            }
+        end
+    end
+    items[#items + 1] = sep()
+    items[#items + 1] = {
+        label = MI.t(mstate, 'preset_manage'),
+        action = function()
+            mstate.opt_page = 'player_ui'
+            open_dialog('options', state, mstate, actions)
+        end,
+    }
+    return items
 end
 
 local function build_zoom_sub(state, mstate, actions)
@@ -881,7 +894,12 @@ local function build_view_menu(state, mstate, actions)
             label = MI.t(mstate, 'playlist'),
             shortcut = 'Ctrl+7',
             checked = mstate.show_playlist,
-            action = function() mstate.show_playlist = not mstate.show_playlist; MState.save_ui() end,
+            action = function()
+                mstate.show_playlist = not mstate.show_playlist
+                mstate.pl_pinned = mstate.show_playlist
+                mstate.pl_hover_vis = mstate.show_playlist
+                MState.save_ui()
+            end,
         },
         {label = MI.t(mstate, 'presets'), submenu = build_presets_sub},
         sep(),
@@ -1209,7 +1227,7 @@ local function measure_menu(items, sc, mstate)
     return w, total_h
 end
 
-local function render_menu_level(ass, items, ax, ay, parent_rect, level, state, mstate, actions, align_right_edge)
+local function render_menu_level(ass, items, ax, ay, parent_rect, level, state, mstate, actions, align_right_edge, anchor_bottom)
     local sc = T.get_scale(state)
     local rtl = MI.is_rtl(mstate)
     local fs = T.M.menu_font * sc
@@ -1224,6 +1242,9 @@ local function render_menu_level(ass, items, ax, ay, parent_rect, level, state, 
     local mw, mh = measure_menu(items, sc, mstate)
     if align_right_edge then
         ax = ax - mw
+    end
+    if anchor_bottom then
+        ay = ay - mh
     end
     -- Clamp horizontally (flip opposite side of parent when overflowing)
     if rtl then
@@ -1398,8 +1419,21 @@ function Menus.render(ass, state, mstate, actions)
             render_menu_level(ass, items, rtl and anchor.bx or anchor.ax, anchor.by + 1, nil, 1, state, mstate, actions, rtl)
         end
     elseif mstate.ctx_menu then
-        local items = build_context_menu(state, mstate, actions)
-        render_menu_level(ass, items, mstate.ctx_menu.x, mstate.ctx_menu.y, nil, 1, state, mstate, actions, rtl)
+        local cm = mstate.ctx_menu
+        local items
+        if cm.kind == 'audio_tracks' then
+            items = build_audio_tracks_sub(state, mstate, actions)
+        elseif cm.kind == 'sub_tracks' then
+            items = build_sub_tracks_sub(state, mstate, actions, false)
+            items[#items + 1] = sep()
+            items[#items + 1] = {
+                label = MI.t(mstate, 'load_subtitles'),
+                action = function() MA.open_subtitle_picker(mstate, state, actions) end,
+            }
+        else
+            items = build_context_menu(state, mstate, actions)
+        end
+        render_menu_level(ass, items, cm.x, cm.y, nil, 1, state, mstate, actions, rtl, cm.anchor_bottom == true)
     end
 end
 

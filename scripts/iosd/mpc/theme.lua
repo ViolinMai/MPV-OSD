@@ -182,7 +182,7 @@ Theme.M = {
     opt_tree_w      = 186,
     opt_banner_h    = 26,
     opt_footer_h    = 44,
-    opt_row_h       = 24,
+    opt_row_h       = 21,
 }
 
 return Theme

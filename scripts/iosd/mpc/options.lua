@@ -267,6 +267,8 @@ function Options.apply(state, mstate, actions)
     for k, _ in pairs(MState.DEFAULTS) do
         if k == 'toolbar_buttons' then mstate[k] = copy_arr(d[k])
         elseif k == 'custom_preset' then mstate[k] = copy_map(d[k])
+        elseif k == 'layout_presets' then
+            -- Live-persisted by Save / Delete in Player -> User Interface
         else mstate[k] = d[k] end
     end
     MState.save_ui()
@@ -351,9 +353,36 @@ end
 
 function Options.handle_wheel(delta, state, mstate, actions)
     local sc = T.get_scale(state)
-    mstate.opt_scroll_y = math.max(0, (mstate.opt_scroll_y or 0) + delta * math.floor(32 * sc))
-    actions.request_render()
-    return true
+    local step = delta * math.floor(32 * sc)
+    local mx, my = state.mouse_x, state.mouse_y
+    if mstate.opt_tree_rect and U.in_rect(mx, my, mstate.opt_tree_rect) then
+        mstate.opt_tree_scroll_y = math.max(0, (mstate.opt_tree_scroll_y or 0) + step)
+        actions.request_render()
+        return true
+    end
+    if mstate.opt_page == 'player_tb_layout' then
+        if mstate.opt_tb_cur_rect and U.in_rect(mx, my, mstate.opt_tb_cur_rect) then
+            mstate.opt_tb_cur_scroll = math.max(0, (mstate.opt_tb_cur_scroll or 0) + step)
+            actions.request_render()
+            return true
+        end
+        if mstate.opt_tb_avail_rect and U.in_rect(mx, my, mstate.opt_tb_avail_rect) then
+            mstate.opt_tb_avail_scroll = math.max(0, (mstate.opt_tb_avail_scroll or 0) + step)
+            actions.request_render()
+            return true
+        end
+    end
+    if mstate.opt_page == 'player_ui' and mstate.opt_preset_list_rect and U.in_rect(mx, my, mstate.opt_preset_list_rect) then
+        mstate.opt_preset_scroll = math.max(0, (mstate.opt_preset_scroll or 0) + step)
+        actions.request_render()
+        return true
+    end
+    if mstate.opt_pane_rect and U.in_rect(mx, my, mstate.opt_pane_rect) then
+        mstate.opt_scroll_y = math.max(0, (mstate.opt_scroll_y or 0) + step)
+        actions.request_render()
+        return true
+    end
+    return false
 end
 
 local function dirty(mstate, actions)
@@ -470,65 +499,155 @@ end
 
 local function render_player_tb_layout(ass, x, y, w, h, d, state, mstate, actions)
     local sc = T.get_scale(state)
+    local rtl = MI.is_rtl(mstate)
     local mid_w = math.floor(44 * sc)
     local list_w = math.floor((w - mid_w) / 2)
     local list_h = math.floor(h - 62 * sc)
     local ly = y + math.floor(20 * sc)
-    local rx = x + list_w + mid_w
+    local cur_x = rtl and (x + list_w + mid_w) or x
+    local avl_x = rtl and x or (x + list_w + mid_w)
+    local mid_x = x + list_w + math.floor((mid_w - math.floor(28 * sc)) / 2)
 
-    MUI.draw_text(ass, x, y + 8 * sc, 4, MI.t(mstate, 'opt_cur_buttons'), {size = 11.5 * sc, color = T.C.text_muted})
-    MUI.draw_text(ass, rx, y + 8 * sc, 4, MI.t(mstate, 'opt_avail_buttons'), {size = 11.5 * sc, color = T.C.text_muted})
-    MUI.draw_rect(ass, x, ly, x + list_w, ly + list_h, {color = T.C.input_bg, opacity = 1.0, border = 1, border_color = T.C.input_border})
-    MUI.draw_rect(ass, rx, ly, rx + list_w, ly + list_h, {color = T.C.input_bg, opacity = 1.0, border = 1, border_color = T.C.input_border})
+    local cur_box = {ax = cur_x, ay = ly, bx = cur_x + list_w, by = ly + list_h}
+    local avl_box = {ax = avl_x, ay = ly, bx = avl_x + list_w, by = ly + list_h}
+    mstate.opt_tb_cur_rect = cur_box
+    mstate.opt_tb_avail_rect = avl_box
 
+    draw_lbl(ass, cur_x, y, list_w, y + 8 * sc, MI.t(mstate, 'opt_cur_buttons'), sc, mstate, {color = T.C.text_muted})
+    draw_lbl(ass, avl_x, y, list_w, y + 8 * sc, MI.t(mstate, 'opt_avail_buttons'), sc, mstate, {color = T.C.text_muted})
+    MUI.draw_rect(ass, cur_box.ax, cur_box.ay, cur_box.bx, cur_box.by, {color = T.C.input_bg, opacity = 1.0, border = 1, border_color = T.C.input_border})
+    MUI.draw_rect(ass, avl_box.ax, avl_box.ay, avl_box.bx, avl_box.by, {color = T.C.input_bg, opacity = 1.0, border = 1, border_color = T.C.input_border})
+
+    local rh = math.floor(23 * sc)
+    local view_h = math.max(1, list_h - 4)
+    local act_w = math.floor(22 * sc)
+
+    -- Current Buttons (scrollable + inline × remove button)
     local cur_set = {}
-    local rh = math.floor(22 * sc)
+    local cur_max_s = math.max(0, #d.toolbar_buttons * rh - view_h)
+    mstate.opt_tb_cur_scroll = U.clamp(0, mstate.opt_tb_cur_scroll or 0, cur_max_s)
+    local cur_clip = string.format('\\clip(%d,%d,%d,%d)', cur_box.ax + 1, cur_box.ay + 1, cur_box.bx - 1, cur_box.by - 1)
     for i, id in ipairs(d.toolbar_buttons) do
         cur_set[id] = true
-        local ry = ly + 2 + (i - 1) * rh
-        if ry + rh <= ly + list_h then
+        local ry = ly + 2 + (i - 1) * rh - mstate.opt_tb_cur_scroll
+        if ry + rh > cur_box.ay + 1 and ry < cur_box.by - 1 then
+            local r_top = math.max(cur_box.ay + 1, ry)
+            local r_bot = math.min(cur_box.by - 1, ry + rh)
             local is_sel = (mstate.opt_selected_cur_btn == i)
-            local rr = {ax = x + 1, ay = ry, bx = x + list_w - 1, by = ry + rh}
-            if is_sel then MUI.draw_rect(ass, rr.ax, rr.ay, rr.bx, rr.by, {color = T.C.opt_tree_sel, opacity = 1.0}) end
+            local rr = {ax = cur_box.ax + 1, ay = r_top, bx = cur_box.bx - 1, by = r_bot}
+            if is_sel then
+                MUI.draw_rect(ass, cur_box.ax + 1, ry, cur_box.bx - 1, ry + rh, {color = T.C.opt_tree_sel, opacity = 1.0, clip = cur_clip})
+            end
             local meta = Controls.BTN_META[id]
             if meta then
-                MUI.draw_icon(ass, meta.icon, x + 14 * sc, ry + rh / 2, 11 * sc, T.C.icon, 1.0)
-                MUI.draw_text(ass, x + 28 * sc, ry + rh / 2, 4, MI.t(mstate, meta.label_key), {size = 11.5 * sc, color = is_sel and T.C.text_bright or T.C.text})
+                if rtl then
+                    MUI.draw_icon(ass, meta.icon, cur_box.bx - 14 * sc, ry + rh / 2, 11 * sc, T.C.icon, 1.0)
+                    MUI.draw_text(ass, cur_box.bx - 28 * sc, ry + rh / 2, 6, U.ass_escape(MI.bidi(mstate, MI.t(mstate, meta.label_key))), {
+                        size = 11.5 * sc, color = is_sel and T.C.text_bright or T.C.text,
+                        clip = string.format('\\clip(%d,%d,%d,%d)', cur_box.ax + act_w + 6, cur_box.ay + 1, cur_box.bx - 26 * sc, cur_box.by - 1),
+                    })
+                else
+                    MUI.draw_icon(ass, meta.icon, cur_box.ax + 14 * sc, ry + rh / 2, 11 * sc, T.C.icon, 1.0)
+                    MUI.draw_text(ass, cur_box.ax + 28 * sc, ry + rh / 2, 4, U.ass_escape(MI.t(mstate, meta.label_key)), {
+                        size = 11.5 * sc, color = is_sel and T.C.text_bright or T.C.text,
+                        clip = string.format('\\clip(%d,%d,%d,%d)', cur_box.ax + 26 * sc, cur_box.ay + 1, cur_box.bx - act_w - 6, cur_box.by - 1),
+                    })
+                end
             end
+            local rem_r = rtl
+                and {ax = cur_box.ax + 3, ay = math.max(r_top, ry + 2), bx = cur_box.ax + 3 + act_w, by = math.min(r_bot, ry + rh - 2)}
+                or {ax = cur_box.bx - 3 - act_w, ay = math.max(r_top, ry + 2), bx = cur_box.bx - 3, by = math.min(r_bot, ry + rh - 2)}
+            local can_rem = (#d.toolbar_buttons > 1)
+            local rem_hov = can_rem and U.in_rect(state.mouse_x, state.mouse_y, rem_r)
+            if rem_hov then
+                MUI.draw_rect(ass, rem_r.ax, rem_r.ay, rem_r.bx, rem_r.by, {color = T.C.close_hover, opacity = 1.0, clip = cur_clip})
+            end
+            MUI.draw_text(ass, (rem_r.ax + rem_r.bx) / 2, ry + rh / 2, 5, '×', {
+                size = 12 * sc, bold = true,
+                color = can_rem and (rem_hov and T.C.text_bright or T.C.text_muted) or T.C.text_disabled,
+                clip = cur_clip,
+            })
             actions.register_hitbox(rr, function() mstate.opt_selected_cur_btn = i; actions.request_render() end)
+            if can_rem then
+                local idx_snap = i
+                actions.register_hitbox(rem_r, function()
+                    if d.toolbar_buttons[idx_snap] and #d.toolbar_buttons > 1 then
+                        table.remove(d.toolbar_buttons, idx_snap)
+                        mstate.opt_selected_cur_btn = nil
+                        dirty(mstate, actions)
+                    end
+                end)
+            end
         end
     end
 
+    -- Available Buttons (scrollable + inline + add button)
     local avail = {}
     for _, id in ipairs(Controls.ALL_BUTTON_IDS) do
         if not cur_set[id] then avail[#avail + 1] = id end
     end
+    local avl_max_s = math.max(0, #avail * rh - view_h)
+    mstate.opt_tb_avail_scroll = U.clamp(0, mstate.opt_tb_avail_scroll or 0, avl_max_s)
+    local avl_clip = string.format('\\clip(%d,%d,%d,%d)', avl_box.ax + 1, avl_box.ay + 1, avl_box.bx - 1, avl_box.by - 1)
     for i, id in ipairs(avail) do
-        local ry = ly + 2 + (i - 1) * rh
-        if ry + rh <= ly + list_h then
+        local ry = ly + 2 + (i - 1) * rh - mstate.opt_tb_avail_scroll
+        if ry + rh > avl_box.ay + 1 and ry < avl_box.by - 1 then
+            local r_top = math.max(avl_box.ay + 1, ry)
+            local r_bot = math.min(avl_box.by - 1, ry + rh)
             local is_sel = (mstate.opt_selected_avail_btn == id)
-            local rr = {ax = rx + 1, ay = ry, bx = rx + list_w - 1, by = ry + rh}
-            if is_sel then MUI.draw_rect(ass, rr.ax, rr.ay, rr.bx, rr.by, {color = T.C.opt_tree_sel, opacity = 1.0}) end
+            local rr = {ax = avl_box.ax + 1, ay = r_top, bx = avl_box.bx - 1, by = r_bot}
+            if is_sel then
+                MUI.draw_rect(ass, avl_box.ax + 1, ry, avl_box.bx - 1, ry + rh, {color = T.C.opt_tree_sel, opacity = 1.0, clip = avl_clip})
+            end
             local meta = Controls.BTN_META[id]
             if meta then
-                MUI.draw_icon(ass, meta.icon, rx + 14 * sc, ry + rh / 2, 11 * sc, T.C.icon, 1.0)
-                MUI.draw_text(ass, rx + 28 * sc, ry + rh / 2, 4, MI.t(mstate, meta.label_key), {size = 11.5 * sc, color = is_sel and T.C.text_bright or T.C.text})
+                if rtl then
+                    MUI.draw_icon(ass, meta.icon, avl_box.bx - 14 * sc, ry + rh / 2, 11 * sc, T.C.icon, 1.0)
+                    MUI.draw_text(ass, avl_box.bx - 28 * sc, ry + rh / 2, 6, U.ass_escape(MI.bidi(mstate, MI.t(mstate, meta.label_key))), {
+                        size = 11.5 * sc, color = is_sel and T.C.text_bright or T.C.text,
+                        clip = string.format('\\clip(%d,%d,%d,%d)', avl_box.ax + act_w + 6, avl_box.ay + 1, avl_box.bx - 26 * sc, avl_box.by - 1),
+                    })
+                else
+                    MUI.draw_icon(ass, meta.icon, avl_box.ax + 14 * sc, ry + rh / 2, 11 * sc, T.C.icon, 1.0)
+                    MUI.draw_text(ass, avl_box.ax + 28 * sc, ry + rh / 2, 4, U.ass_escape(MI.t(mstate, meta.label_key)), {
+                        size = 11.5 * sc, color = is_sel and T.C.text_bright or T.C.text,
+                        clip = string.format('\\clip(%d,%d,%d,%d)', avl_box.ax + 26 * sc, avl_box.ay + 1, avl_box.bx - act_w - 6, avl_box.by - 1),
+                    })
+                end
             end
+            local add_r = rtl
+                and {ax = avl_box.ax + 3, ay = math.max(r_top, ry + 2), bx = avl_box.ax + 3 + act_w, by = math.min(r_bot, ry + rh - 2)}
+                or {ax = avl_box.bx - 3 - act_w, ay = math.max(r_top, ry + 2), bx = avl_box.bx - 3, by = math.min(r_bot, ry + rh - 2)}
+            local add_hov = U.in_rect(state.mouse_x, state.mouse_y, add_r)
+            if add_hov then
+                MUI.draw_rect(ass, add_r.ax, add_r.ay, add_r.bx, add_r.by, {color = T.C.accent, opacity = 1.0, clip = avl_clip})
+            end
+            MUI.draw_text(ass, (add_r.ax + add_r.bx) / 2, ry + rh / 2, 5, '+', {
+                size = 12.5 * sc, bold = true,
+                color = add_hov and T.C.text_bright or T.C.accent,
+                clip = avl_clip,
+            })
             actions.register_hitbox(rr, function() mstate.opt_selected_avail_btn = id; actions.request_render() end)
+            local id_snap = id
+            actions.register_hitbox(add_r, function()
+                d.toolbar_buttons[#d.toolbar_buttons + 1] = id_snap
+                mstate.opt_selected_avail_btn = nil
+                dirty(mstate, actions)
+            end)
         end
     end
 
-    local bx = x + list_w + math.floor(8 * sc)
+    -- Middle add / remove arrow buttons
     local bsz = math.floor(28 * sc)
     local mid_y = ly + math.floor(list_h / 2)
-    W.button(ass, bx, mid_y - bsz - 4, bx + bsz, mid_y - 4, '←', false, not mstate.opt_selected_avail_btn, state, mstate, actions, function()
+    W.button(ass, mid_x, mid_y - bsz - 4, mid_x + bsz, mid_y - 4, rtl and '→' or '←', false, not mstate.opt_selected_avail_btn, state, mstate, actions, function()
         if mstate.opt_selected_avail_btn then
             d.toolbar_buttons[#d.toolbar_buttons + 1] = mstate.opt_selected_avail_btn
             mstate.opt_selected_avail_btn = nil
             dirty(mstate, actions)
         end
     end)
-    W.button(ass, bx, mid_y + 4, bx + bsz, mid_y + bsz + 4, '→', false, not mstate.opt_selected_cur_btn, state, mstate, actions, function()
+    W.button(ass, mid_x, mid_y + 4, mid_x + bsz, mid_y + bsz + 4, rtl and '←' or '→', false, not mstate.opt_selected_cur_btn, state, mstate, actions, function()
         local si = mstate.opt_selected_cur_btn
         if si and d.toolbar_buttons[si] and #d.toolbar_buttons > 1 then
             table.remove(d.toolbar_buttons, si)
@@ -539,21 +658,24 @@ local function render_player_tb_layout(ass, x, y, w, h, d, state, mstate, action
 
     local by_f = ly + list_h + math.floor(10 * sc)
     local bh = math.floor(24 * sc)
-    W.button(ass, x, by_f, x + 32 * sc, by_f + bh, '↑', false, not (mstate.opt_selected_cur_btn and mstate.opt_selected_cur_btn > 1), state, mstate, actions, function()
+    local up_x = rtl and (cur_x + list_w - 32 * sc) or cur_x
+    local dn_x = rtl and (cur_x + list_w - 70 * sc) or (cur_x + 38 * sc)
+    W.button(ass, up_x, by_f, up_x + 32 * sc, by_f + bh, '↑', false, not (mstate.opt_selected_cur_btn and mstate.opt_selected_cur_btn > 1), state, mstate, actions, function()
         local i = mstate.opt_selected_cur_btn
         if i and i > 1 then
             d.toolbar_buttons[i], d.toolbar_buttons[i - 1] = d.toolbar_buttons[i - 1], d.toolbar_buttons[i]
             mstate.opt_selected_cur_btn = i - 1; dirty(mstate, actions)
         end
     end)
-    W.button(ass, x + 38 * sc, by_f, x + 70 * sc, by_f + bh, '↓', false, not (mstate.opt_selected_cur_btn and mstate.opt_selected_cur_btn < #d.toolbar_buttons), state, mstate, actions, function()
+    W.button(ass, dn_x, by_f, dn_x + 32 * sc, by_f + bh, '↓', false, not (mstate.opt_selected_cur_btn and mstate.opt_selected_cur_btn < #d.toolbar_buttons), state, mstate, actions, function()
         local i = mstate.opt_selected_cur_btn
         if i and i < #d.toolbar_buttons then
             d.toolbar_buttons[i], d.toolbar_buttons[i + 1] = d.toolbar_buttons[i + 1], d.toolbar_buttons[i]
             mstate.opt_selected_cur_btn = i + 1; dirty(mstate, actions)
         end
     end)
-    W.button(ass, rx + list_w - 86 * sc, by_f, rx + list_w, by_f + bh, MI.t(mstate, 'opt_default'), false, false, state, mstate, actions, function()
+    local def_x = rtl and avl_x or (avl_x + list_w - 86 * sc)
+    W.button(ass, def_x, by_f, def_x + 86 * sc, by_f + bh, MI.t(mstate, 'opt_default'), false, false, state, mstate, actions, function()
         d.toolbar_buttons = copy_arr(MState.DEFAULT_TOOLBAR_BUTTONS)
         mstate.opt_selected_cur_btn = nil; dirty(mstate, actions)
     end)
@@ -635,20 +757,116 @@ local function render_player_ui(ass, x, y, w, h, d, state, mstate, actions)
         function() d.show_vol_pct = not d.show_vol_pct; dirty(mstate, actions) end)
 
     local py = wy + math.floor(78 * sc)
-    W.groupbox(ass, x2, py, x2 + col_w, py + math.floor(104 * sc), MI.t(mstate, 'opt_grp_cust_preset'), sc, mstate)
-    local half = math.floor((col_w - 24 * sc) / 2)
-    local cp = d.custom_preset
-    local cp_items = {
-        {'menu', 'menu_file', 0, 0}, {'status', 'status', 1, 0},
-        {'seekbar', 'seek_bar', 0, 1}, {'info', 'information', 1, 1},
-        {'controls', 'controls', 0, 2}, {'stats', 'statistics', 1, 2},
-    }
-    for _, ci in ipairs(cp_items) do
-        local lbl = (ci[1] == 'menu') and 'Menu' or MI.t(mstate, ci[2])
-        W.checkbox(ass, x2 + 12 * sc + ci[3] * half, py + 20 * sc + ci[4] * 24 * sc, half, lbl, cp[ci[1]], true, state, mstate, actions, function()
-            cp[ci[1]] = not cp[ci[1]]; dirty(mstate, actions)
-        end)
+    local ph_p = math.max(math.floor(170 * sc), math.floor(214 * sc))
+    W.groupbox(ass, x2, py, x2 + col_w, py + ph_p, MI.t(mstate, 'opt_grp_layout_presets'), sc, mstate)
+    local p_pad = math.floor(10 * sc)
+    local save_w = math.floor(86 * sc)
+    local p_gap = math.floor(6 * sc)
+    local in_w = col_w - p_pad * 2 - save_w - p_gap
+    local row_y = py + math.floor(20 * sc)
+    local tb_x = rtl and (x2 + p_pad + save_w + p_gap) or (x2 + p_pad)
+    local sv_x = rtl and (x2 + p_pad) or (x2 + p_pad + in_w + p_gap)
+    local name_disp = (mstate.opt_preset_name and mstate.opt_preset_name ~= '') and mstate.opt_preset_name or MI.t(mstate, 'opt_preset_name_ph')
+    W.textbox(ass, 'preset_name', tb_x, row_y, in_w, 22 * sc, name_disp, true, state, mstate, actions, function()
+        start_text_capture(mstate, 'preset_name', function() return mstate.opt_preset_name or '' end, function(v) mstate.opt_preset_name = v end, actions)
+    end)
+    W.button(ass, sv_x, row_y, sv_x + save_w, row_y + 22 * sc, MI.t(mstate, 'opt_preset_save_cur'), false, false, state, mstate, actions, function()
+        local nm = U.trim(mstate.opt_preset_name or '')
+        if nm == '' then
+            nm = 'Preset ' .. tostring(#(mstate.layout_presets or {}) + 1)
+        end
+        local snap = {
+            show_menu       = mstate.show_menu,
+            show_seekbar    = mstate.show_seekbar,
+            show_controls   = mstate.show_controls,
+            show_status     = mstate.show_status,
+            show_info       = mstate.show_info,
+            show_stats      = mstate.show_stats,
+            show_playlist   = mstate.show_playlist,
+            show_vol_pct    = d.show_vol_pct,
+            toolbar_buttons = d.toolbar_buttons,
+            toolbar_align   = d.toolbar_align,
+            toolbar_scale   = d.toolbar_scale,
+        }
+        local idx = MState.save_layout_preset(nm, snap)
+        mstate.opt_preset_name = ''
+        mstate.opt_selected_preset_idx = idx
+        stop_captures(mstate)
+        MA.set_status(mstate, MI.t(mstate, 'msg_layout_saved') .. ': ' .. nm, 1800)
+        actions.request_render()
+    end)
+
+    -- Scrollable saved presets list
+    local pl_ay = row_y + math.floor(28 * sc)
+    local btn_h = math.floor(24 * sc)
+    local pl_by = py + ph_p - btn_h - math.floor(14 * sc)
+    local pl_rect = {ax = x2 + p_pad, ay = pl_ay, bx = x2 + col_w - p_pad, by = pl_by}
+    mstate.opt_preset_list_rect = pl_rect
+    MUI.draw_rect(ass, pl_rect.ax, pl_rect.ay, pl_rect.bx, pl_rect.by, {
+        color = T.C.input_bg, opacity = 1.0, border = 1, border_color = T.C.input_border,
+    })
+
+    local presets = mstate.layout_presets or {}
+    if #presets == 0 then
+        MUI.draw_text(ass, (pl_rect.ax + pl_rect.bx) / 2, (pl_rect.ay + pl_rect.by) / 2, 5,
+            U.ass_escape(MI.bidi(mstate, MI.t(mstate, 'opt_preset_empty'))), {size = 11 * sc, color = T.C.text_disabled})
+    else
+        local prh = math.floor(22 * sc)
+        local p_vh = math.max(1, pl_rect.by - pl_rect.ay - 2)
+        local p_max = math.max(0, #presets * prh - p_vh)
+        mstate.opt_preset_scroll = U.clamp(0, mstate.opt_preset_scroll or 0, p_max)
+        local p_clip = string.format('\\clip(%d,%d,%d,%d)', pl_rect.ax + 1, pl_rect.ay + 1, pl_rect.bx - 1, pl_rect.by - 1)
+        for i, pr in ipairs(presets) do
+            local pry = pl_rect.ay + 1 + (i - 1) * prh - mstate.opt_preset_scroll
+            if pry + prh > pl_rect.ay + 1 and pry < pl_rect.by - 1 then
+                local is_sel = (mstate.opt_selected_preset_idx == i)
+                local rr = {ax = pl_rect.ax + 1, ay = math.max(pl_rect.ay + 1, pry), bx = pl_rect.bx - 1, by = math.min(pl_rect.by - 1, pry + prh)}
+                if is_sel then
+                    MUI.draw_rect(ass, pl_rect.ax + 1, pry, pl_rect.bx - 1, pry + prh, {color = T.C.opt_tree_sel, opacity = 1.0, clip = p_clip})
+                end
+                MUI.draw_text(ass, rtl and (pl_rect.bx - 8 * sc) or (pl_rect.ax + 8 * sc), pry + prh / 2, rtl and 6 or 4,
+                    U.ass_escape(MI.bidi(mstate, pr.name)), {
+                        size = 11.5 * sc, color = is_sel and T.C.text_bright or T.C.text, clip = p_clip,
+                    })
+                local idx_snap = i
+                actions.register_hitbox(rr, function()
+                    mstate.opt_selected_preset_idx = idx_snap
+                    actions.request_render()
+                end)
+            end
+        end
     end
+
+    local sel_idx = mstate.opt_selected_preset_idx
+    local sel_pr = sel_idx and presets[sel_idx] or nil
+    local act_bw = math.floor((col_w - p_pad * 2 - p_gap) / 2)
+    local act_by = pl_by + math.floor(6 * sc)
+    local app_x = rtl and (x2 + p_pad + act_bw + p_gap) or (x2 + p_pad)
+    local del_x = rtl and (x2 + p_pad) or (x2 + p_pad + act_bw + p_gap)
+    W.button(ass, app_x, act_by, app_x + act_bw, act_by + btn_h, MI.t(mstate, 'opt_preset_apply'), false, not sel_pr, state, mstate, actions, function()
+        if sel_pr and MState.apply_layout_preset(sel_pr) then
+            d.show_menu = mstate.show_menu
+            d.show_seekbar = mstate.show_seekbar
+            d.show_controls = mstate.show_controls
+            d.show_status = mstate.show_status
+            d.show_info = mstate.show_info
+            d.show_stats = mstate.show_stats
+            d.show_playlist = mstate.show_playlist
+            d.show_vol_pct = mstate.show_vol_pct
+            d.toolbar_buttons = copy_arr(mstate.toolbar_buttons)
+            d.toolbar_align = mstate.toolbar_align
+            d.toolbar_scale = mstate.toolbar_scale
+            MA.set_status(mstate, MI.t(mstate, 'msg_preset_saved') .. ': ' .. sel_pr.name, 1800)
+            actions.request_render()
+        end
+    end)
+    W.button(ass, del_x, act_by, del_x + act_bw, act_by + btn_h, MI.t(mstate, 'dlg_delete'), false, not sel_pr, state, mstate, actions, function()
+        if sel_idx and MState.delete_layout_preset(sel_idx) then
+            mstate.opt_selected_preset_idx = nil
+            MA.set_status(mstate, MI.t(mstate, 'msg_preset_deleted'), 1500)
+            actions.request_render()
+        end
+    end)
 end
 
 local function render_player_keys(ass, x, y, w, h, d, state, mstate, actions)
@@ -1481,72 +1699,116 @@ function Options.render(ass, state, mstate, actions)
     MUI.draw_icon(ass, 'close_x', (cls_r.ax + cls_r.bx) / 2, (cls_r.ay + cls_r.by) / 2, 10 * sc, cls_hov and T.C.text_bright or T.C.icon, 1.0)
     actions.register_hitbox(cls_r, function() Options.close(mstate, actions) end)
 
-    -- Tree Sidebar (#282828): Left in LTR, Right in RTL
+    -- Tree Sidebar (#282828): Left in LTR, Right in RTL (scrollable + clipped)
     local body_ay = ay + th + math.floor(6 * sc)
     local body_by = by - foot_h
     local tx = rtl and (bx - math.floor(6 * sc) - tree_w) or (ax + math.floor(6 * sc))
+    mstate.opt_tree_rect = {ax = tx, ay = body_ay, bx = tx + tree_w, by = body_by}
     MUI.draw_rect(ass, tx, body_ay, tx + tree_w, body_by, {
         color = T.C.opt_tree_bg, opacity = 1.0, border = 1, border_color = T.C.opt_group_border,
     })
 
     local row_h = math.floor(T.M.opt_row_h * sc)
-    local ry = body_ay + math.floor(4 * sc)
+    local tree_rows = {}
     for _, node in ipairs(TREE) do
         local has_children = (node.children ~= nil)
         local collapsed = mstate.opt_collapsed[node.id] == true
-        local is_sel = (mstate.opt_page == node.id)
-        if ry + row_h <= body_by - 2 then
-            local nr = {ax = tx + 1, ay = ry, bx = tx + tree_w - 1, by = ry + row_h}
-            if is_sel then
-                MUI.draw_rect(ass, nr.ax, nr.ay, nr.bx, nr.by, {
-                    color = T.C.opt_tree_sel, opacity = 1.0, border = 1, border_color = T.C.opt_tree_sel_border,
-                })
-            end
-            if has_children then
-                local ci = collapsed and (rtl and 'caret_left' or 'caret_right') or 'caret_down'
-                MUI.draw_icon(ass, ci, rtl and (tx + tree_w - 12 * sc) or (tx + 12 * sc), ry + row_h / 2, 8 * sc, T.C.icon, 1.0)
-            end
-            local n_tx = rtl and (tx + tree_w - (has_children and 22 or 12) * sc) or (tx + (has_children and 22 or 12) * sc)
-            MUI.draw_text(ass, n_tx, ry + row_h / 2, rtl and 6 or 4, U.ass_escape(MI.bidi(mstate, MI.t(mstate, node.key))), {
-                size = 11.8 * sc, color = is_sel and T.C.text_bright or T.C.text,
-            })
-            actions.register_hitbox(nr, function()
-                if has_children then
-                    mstate.opt_collapsed[node.id] = not collapsed
-                    if node.default_page then mstate.opt_page = node.default_page end
-                else
-                    mstate.opt_page = node.id
-                end
-                mstate.opt_scroll_y = 0; mstate.opt_dropdown = nil; stop_captures(mstate)
-                actions.request_render()
-            end)
-            ry = ry + row_h
-        end
+        tree_rows[#tree_rows + 1] = {is_child = false, node = node, has_children = has_children, collapsed = collapsed}
         if has_children and not collapsed then
             for _, ch in ipairs(node.children) do
-                if ry + row_h <= body_by - 2 then
-                    local cs = (mstate.opt_page == ch.id)
-                    local cr = {ax = tx + 1, ay = ry, bx = tx + tree_w - 1, by = ry + row_h}
-                    if cs then
-                        MUI.draw_rect(ass, cr.ax, cr.ay, cr.bx, cr.by, {
-                            color = T.C.opt_tree_sel, opacity = 1.0, border = 1, border_color = T.C.opt_tree_sel_border,
-                        })
-                    end
-                    local c_tx = rtl and (tx + tree_w - 26 * sc) or (tx + 26 * sc)
-                    MUI.draw_text(ass, c_tx, ry + row_h / 2, rtl and 6 or 4, U.ass_escape(MI.bidi(mstate, MI.t(mstate, ch.key))), {
-                        size = 11.5 * sc, color = cs and T.C.text_bright or T.C.text,
-                    })
-                    actions.register_hitbox(cr, function()
-                        if mstate.opt_page == 'player_logo' and ch.id ~= 'player_logo' and actions.clear_overlay_thumb then
-                            actions.clear_overlay_thumb(44)
-                        end
-                        mstate.opt_page = ch.id; mstate.opt_scroll_y = 0; mstate.opt_dropdown = nil; stop_captures(mstate)
-                        actions.request_render()
-                    end)
-                    ry = ry + row_h
-                end
+                tree_rows[#tree_rows + 1] = {is_child = true, ch = ch}
             end
         end
+    end
+
+    local tree_view_h = math.max(1, body_by - body_ay - 2)
+    local total_tree_h = #tree_rows * row_h + math.floor(8 * sc)
+    local max_tree_s = math.max(0, total_tree_h - tree_view_h)
+    mstate.opt_tree_scroll_y = U.clamp(0, mstate.opt_tree_scroll_y or 0, max_tree_s)
+    local sb_w = (max_tree_s > 0) and math.floor(7 * sc) or 0
+    local t_ax = rtl and (tx + 1 + sb_w) or (tx + 1)
+    local t_bx = rtl and (tx + tree_w - 1) or (tx + tree_w - 1 - sb_w)
+    local tree_clip = string.format('\\clip(%d,%d,%d,%d)', t_ax, body_ay + 1, t_bx, body_by - 1)
+
+    for idx, tr in ipairs(tree_rows) do
+        local ry = body_ay + math.floor(4 * sc) + (idx - 1) * row_h - mstate.opt_tree_scroll_y
+        if ry + row_h > body_ay + 1 and ry < body_by - 1 then
+            local r_top = math.max(body_ay + 1, ry)
+            local r_bot = math.min(body_by - 1, ry + row_h)
+            local rr = {ax = t_ax, ay = r_top, bx = t_bx, by = r_bot}
+            if not tr.is_child then
+                local node = tr.node
+                local is_sel = (mstate.opt_page == node.id)
+                if is_sel then
+                    MUI.draw_rect(ass, t_ax, ry, t_bx, ry + row_h, {
+                        color = T.C.opt_tree_sel, opacity = 1.0, border = 1, border_color = T.C.opt_tree_sel_border, clip = tree_clip,
+                    })
+                end
+                if tr.has_children then
+                    local ci = tr.collapsed and (rtl and 'caret_left' or 'caret_right') or 'caret_down'
+                    MUI.draw_icon(ass, ci, rtl and (t_bx - 11 * sc) or (t_ax + 11 * sc), ry + row_h / 2, 8 * sc, T.C.icon, 1.0)
+                end
+                local n_tx = rtl and (t_bx - (tr.has_children and 21 or 11) * sc) or (t_ax + (tr.has_children and 21 or 11) * sc)
+                MUI.draw_text(ass, n_tx, ry + row_h / 2, rtl and 6 or 4, U.ass_escape(MI.bidi(mstate, MI.t(mstate, node.key))), {
+                    size = 11.5 * sc, color = is_sel and T.C.text_bright or T.C.text, clip = tree_clip,
+                })
+                actions.register_hitbox(rr, function()
+                    if tr.has_children then
+                        mstate.opt_collapsed[node.id] = not tr.collapsed
+                        if node.default_page then mstate.opt_page = node.default_page end
+                    else
+                        if mstate.opt_page == 'player_logo' and node.id ~= 'player_logo' and actions.clear_overlay_thumb then
+                            actions.clear_overlay_thumb(44)
+                        end
+                        mstate.opt_page = node.id
+                    end
+                    mstate.opt_scroll_y = 0; mstate.opt_dropdown = nil; stop_captures(mstate)
+                    actions.request_render()
+                end)
+            else
+                local ch = tr.ch
+                local cs = (mstate.opt_page == ch.id)
+                if cs then
+                    MUI.draw_rect(ass, t_ax, ry, t_bx, ry + row_h, {
+                        color = T.C.opt_tree_sel, opacity = 1.0, border = 1, border_color = T.C.opt_tree_sel_border, clip = tree_clip,
+                    })
+                end
+                local c_tx = rtl and (t_bx - 25 * sc) or (t_ax + 25 * sc)
+                MUI.draw_text(ass, c_tx, ry + row_h / 2, rtl and 6 or 4, U.ass_escape(MI.bidi(mstate, MI.t(mstate, ch.key))), {
+                    size = 11.2 * sc, color = cs and T.C.text_bright or T.C.text, clip = tree_clip,
+                })
+                actions.register_hitbox(rr, function()
+                    if mstate.opt_page == 'player_logo' and ch.id ~= 'player_logo' and actions.clear_overlay_thumb then
+                        actions.clear_overlay_thumb(44)
+                    end
+                    mstate.opt_page = ch.id; mstate.opt_scroll_y = 0; mstate.opt_dropdown = nil; stop_captures(mstate)
+                    actions.request_render()
+                end)
+            end
+        end
+    end
+
+    if max_tree_s > 0 then
+        local tr_ax = rtl and (tx + 2) or (tx + tree_w - sb_w)
+        local tr_bx = rtl and (tx + sb_w) or (tx + tree_w - 2)
+        local tr_ay = body_ay + 2
+        local tr_by = body_by - 2
+        local tr_h = math.max(10, tr_by - tr_ay)
+        local track_r = {ax = tr_ax, ay = tr_ay, bx = tr_bx, by = tr_by}
+        local th_h = math.max(math.floor(20 * sc), math.floor(tr_h * (tree_view_h / total_tree_h)))
+        local pct = mstate.opt_tree_scroll_y / max_tree_s
+        local th_ay = tr_ay + math.floor(pct * (tr_h - th_h))
+        local thumb_r = {ax = tr_ax + 1, ay = th_ay, bx = tr_bx - 1, by = th_ay + th_h}
+        local sb_hov, sb_drag = actions.is_scrollbar_active('mpc_opt_tree_sb', track_r)
+        MUI.draw_rect(ass, track_r.ax, track_r.ay, track_r.bx, track_r.by, {color = T.C.scroll_track, opacity = 1.0})
+        MUI.draw_rect(ass, thumb_r.ax, thumb_r.ay, thumb_r.bx, thumb_r.by, {
+            color = (sb_hov or sb_drag) and T.C.scroll_thumb_hov or T.C.scroll_thumb, opacity = 1.0,
+        })
+        actions.register_scrollbar(track_r, thumb_r, max_tree_s, tree_view_h, total_tree_h,
+            function() return mstate.opt_tree_scroll_y or 0 end,
+            function(v) mstate.opt_tree_scroll_y = U.clamp(0, v, max_tree_s) end,
+            'mpc_opt_tree_sb'
+        )
     end
 
     -- Content Pane (#202020) with #333333 Header Banner: Right in LTR, Left in RTL

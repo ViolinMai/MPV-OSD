@@ -92,6 +92,18 @@ function MPC.uses_edge_hover(state, mstate)
         or ((not state.fullscreen) and mstate.hide_windowed_controls == true)
 end
 
+function MPC.is_bottom_bar_visible(state)
+    local mstate = MState.get()
+    if not mstate.active then return false end
+    if not (mstate.show_status or mstate.show_seekbar or mstate.show_controls or mstate.show_stats or mstate.show_info) then
+        return false
+    end
+    if not MPC.uses_edge_hover(state, mstate) then
+        return true
+    end
+    return (mstate.bot_hover_vis == true) or (state.seeking == true) or (state.vol_dragging == true)
+end
+
 function MPC.get_bottom_chrome_h(state)
     local mstate = MState.get()
     local sc = T.get_scale(state)
@@ -261,7 +273,13 @@ local function register_keybinds(state, mstate, actions)
     bind('Ctrl+3', 'toggle_info', function() mstate.show_info = not mstate.show_info; MState.save_ui(); actions.request_render() end)
     bind('Ctrl+4', 'toggle_stats', function() mstate.show_stats = not mstate.show_stats; MState.save_ui(); ensure_stats_timer(mstate, actions); actions.request_render() end)
     bind('Ctrl+5', 'toggle_status', function() mstate.show_status = not mstate.show_status; MState.save_ui(); actions.request_render() end)
-    bind('Ctrl+7', 'toggle_pl', function() mstate.show_playlist = not mstate.show_playlist; MState.save_ui(); actions.request_render() end)
+    bind('Ctrl+7', 'toggle_pl', function()
+        mstate.show_playlist = not mstate.show_playlist
+        mstate.pl_pinned = mstate.show_playlist
+        mstate.pl_hover_vis = mstate.show_playlist
+        MState.save_ui()
+        actions.request_render()
+    end)
     bind('Ctrl+q', 'quick_open', function() MA.open_file_picker(mstate, state, actions) end)
     bind('Ctrl+o', 'open_url',   function() actions.open_stream_dialog() end)
     bind('Ctrl+c', 'close_file', function() MA.close_file(mstate, state, actions) end)
@@ -405,11 +423,14 @@ function MPC.on_fullscreen_changed(fs, state)
     if MPC.uses_edge_hover(state, mstate) then
         mstate.top_hover_vis = false
         mstate.bot_hover_vis = false
-        mstate.pl_hover_vis = (mstate.hide_fs_panels == false)
+        mstate.pl_hover_vis = (mstate.hide_fs_panels == false) or mstate.pl_pinned
     else
         mstate.top_hover_vis = true
         mstate.bot_hover_vis = true
         mstate.pl_hover_vis = true
+    end
+    if not mstate.show_playlist then
+        mstate.pl_pinned = false
     end
     MPC.update_margins(state)
 end
@@ -727,8 +748,8 @@ function MPC.render(ass, state, actions)
         end
     end
 
-    -- Right-docked Playlist panel
-    local show_pl = mstate.show_playlist and ((not state.fullscreen) or (mstate.hide_fs_panels == false) or mstate.pl_hover_vis)
+    -- Docked Playlist panel
+    local show_pl = mstate.show_playlist and ((not state.fullscreen) or (mstate.hide_fs_panels == false) or mstate.pl_hover_vis or mstate.pl_pinned)
     if show_pl then
         Panels.render_playlist(ass, state, mstate, actions, top_h, cur_y, 1.0)
     else
@@ -951,7 +972,7 @@ function MPC.handle_wheel(delta, state, actions)
     clear_tooltip(mstate)
     local sc = T.get_scale(state)
     local mx, my = state.mouse_x, state.mouse_y
-    if mstate.active_dialog == 'options' and mstate.opt_pane_rect and U.in_rect(mx, my, mstate.opt_pane_rect) then
+    if mstate.active_dialog == 'options' and mstate.dialog_rect and U.in_rect(mx, my, mstate.dialog_rect) then
         return Options.handle_wheel(delta, state, mstate, actions)
     end
     if mstate.active_dialog == 'properties' and mstate.props_rect and U.in_rect(mx, my, mstate.props_rect) then

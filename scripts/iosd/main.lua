@@ -2962,7 +2962,7 @@ local function is_interactive_area(x, y)
 end
 
 local hide_timer = mp.add_timeout(1.3, function()
-    if state.osd_style == 'mpc' and (not state.fullscreen or MPC.has_open_overlay()) then
+    if state.osd_style == 'mpc' and (not state.fullscreen or MPC.has_open_overlay() or MPC.is_bottom_bar_visible(state)) then
         return
     end
     if state.seeking or state.vol_dragging or state.active_popup or state.drawer_open or is_interactive_area(state.mouse_x, state.mouse_y) then
@@ -3591,7 +3591,8 @@ mp.observe_property('playback-time', 'number', function(_, v)
     end
     local seg_changed = check_skip_segment(t)
     local sec_int = math.floor(t)
-    if seg_changed or (state.vis > 0.01 and sec_int ~= last_rendered_sec) then
+    local ui_visible = (state.osd_style == 'mpc') and MPC.is_bottom_bar_visible(state) or (state.vis > 0.01)
+    if seg_changed or (ui_visible and sec_int ~= last_rendered_sec) then
         last_rendered_sec = sec_int
         actions.request_render()
     end
@@ -3600,12 +3601,14 @@ end)
 mp.observe_property('duration', 'number', function(_, v)
     state.duration = v or 0
     rebuild_skip_segments()
-    if state.vis > 0.01 then actions.request_render() end
+    local ui_visible = (state.osd_style == 'mpc') and MPC.is_bottom_bar_visible(state) or (state.vis > 0.01)
+    if ui_visible then actions.request_render() end
 end)
 
 mp.observe_property('demuxer-cache-time', 'number', function(_, v)
     state.cache_time = v or 0
-    if state.vis > 0.01 then actions.request_render() end
+    local ui_visible = (state.osd_style == 'mpc') and MPC.is_bottom_bar_visible(state) or (state.vis > 0.01)
+    if ui_visible then actions.request_render() end
 end)
 
 local I18N_main = I18N

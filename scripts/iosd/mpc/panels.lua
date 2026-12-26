@@ -181,6 +181,8 @@ function Panels.render_playlist(ass, state, mstate, actions, top_y, bot_y, op)
         math.floor(10 * sc), cls_hov and T.C.text_bright or T.C.icon, op)
     actions.register_hitbox(cls_rect, function()
         mstate.show_playlist = false
+        mstate.pl_pinned = false
+        mstate.pl_hover_vis = false
         MState.save_ui()
         actions.request_render()
     end)
