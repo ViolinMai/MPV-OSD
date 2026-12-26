@@ -11,8 +11,16 @@ full_project_dump.txt
 # Personal state & presets
 iosd_auto_skip.json
 iosd_presets.json
+iosd_stream_history.json
+iosd_shortcut_notify.json
+mpc_ui_state.json
+mpc_recent_files.json
+mpc_favorites.json
 watch_later/
+
+# Generated image caches & local reference screenshots
+*.bgra
+mpc-refrences/
 
 # OS junk
 .DS_Store
-iosd_stream_history.json

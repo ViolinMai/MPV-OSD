@@ -13,6 +13,7 @@ local BottomBar = require('elements/bottom_bar')
 local Menus = require('elements/menus')
 local Drawer = require('elements/drawer')
 local JOSD = require('josd/init')
+local MPC = require('mpc/init')
 
 local iosd_opts = {
     osd_style = 'iosd',
@@ -21,6 +22,7 @@ local iosd_opts = {
     josd_sub_lift = true,
     from_find = false,
     auto_hdr_swap = false,
+    live_hdr_swap = false,
     standalone_hdr = false,
     hdr_swapped = false,
     sub_dir = '',
@@ -105,7 +107,7 @@ local state = {
     seeking = false,
     last_seek_pct = nil,
     vol_dragging = false,
-    osd_style = (iosd_opts.osd_style == 'josd') and 'josd' or 'iosd',
+    osd_style = (iosd_opts.osd_style == 'josd' or iosd_opts.osd_style == 'mpc') and iosd_opts.osd_style or 'iosd',
     osd_lang = (iosd_opts.osd_lang == 'en') and 'en' or 'ar',
     show_raw_names = false,
     sub_dir = iosd_opts.sub_dir or '',
@@ -548,8 +550,8 @@ end
 
 local function render_skip_pill(ass)
     local seg = state.active_skip_segment
-    local slider_active = state.has_thumbnail or state.seeking or (state.vis > 0.05 and U.in_rect(state.mouse_x, state.mouse_y, state.slider_rect))
-    -- Hide skip / Next Episode pill when Drawer is open or Trickplay seeker is active
+    local slider_active = state.has_thumbnail or state.seeking
+    -- Hide skip / Next Episode pill when Drawer is open or actively seeking/previewing
     if not seg or state.drawer_vis > 0.05 or slider_active or not (state.show_skip_pill or state.vis > 0.05) then
         actions.clear_overlay_thumb(45)
         return
@@ -557,7 +559,12 @@ local function render_skip_pill(ass)
 
     local sc = state.ui_scale or 1.0
     local w, h = state.width, state.height
+    local rtl = I18N.is_rtl(state)
     local pill_vis = state.show_skip_pill and 1.0 or state.vis
+    -- FIXED bottom anchor safely above full iOSD bottom bar so mouse hover never shifts the pill!
+    local fixed_bottom = h - math.floor(172 * sc)
+    local edge_x = math.floor(40 * sc)
+    local stripe_w = math.max(3, math.floor(3 * sc))
 
     -- Rich Next Episode Card with Find's Pre-Generated Rounded Thumbnail
     if seg.is_next_ep and has_next_episode() then
@@ -570,41 +577,64 @@ local function render_skip_pill(ass)
             local disp_h = math.floor(65 * sc)
             local next_title = (next_ep and (next_ep.clean_title or next_ep.title)) or ("Episode " .. next_idx)
             local title_w = math.min(math.floor(240 * sc), math.max(math.floor(135 * sc), UI.estimate_text_width(next_title, 13.5 * sc, true) + math.floor(14 * sc)))
-            local pw = pad + disp_w + math.floor(12 * sc) + title_w + pad
+            local pw = pad + disp_w + math.floor(12 * sc) + title_w + pad + stripe_w
             local ph = disp_h + pad * 2
-            local px = w - pw - math.floor(40 * sc)
-            local py = h - math.floor((state.vis > 0.05 and 248 or 76) * sc) - (ph - math.floor(44 * sc))
+            local px = rtl and edge_x or (w - pw - edge_x)
+            local py = fixed_bottom - ph
 
             local rect = {ax = px, ay = py, bx = px + pw, by = py + ph}
             local hov = U.in_rect(state.mouse_x, state.mouse_y, rect)
 
             UI.draw_rect(ass, rect.ax, rect.ay, rect.bx, rect.by, {
-                color = hov and '262321' or '161210',
-                opacity = (hov and 0.96 or 0.92) * pill_vis,
-                radius = math.floor(14 * sc),
+                color = hov and '2C221A' or '121314',
+                opacity = (hov and 0.96 or 0.93) * pill_vis,
+                radius = math.floor(12 * sc),
                 border = 1.5 * sc,
-                border_color = 'ffffff',
-                border_opacity = (hov and 0.85 or 0.45) * pill_vis,
+                border_color = hov and 'FFA658' or 'ffffff',
+                border_opacity = (hov and 0.90 or 0.28) * pill_vis,
+            })
+            local s_ax = rtl and (rect.bx - stripe_w - math.floor(2 * sc)) or (rect.ax + math.floor(2 * sc))
+            UI.draw_rect(ass, s_ax, rect.ay + math.floor(10 * sc), s_ax + stripe_w, rect.by - math.floor(10 * sc), {
+                color = 'FFA658',
+                opacity = pill_vis,
+                radius = math.floor(2 * sc),
             })
 
-            local tx = px + pad
+            local tx = rtl and (rect.bx - stripe_w - pad - disp_w) or (px + stripe_w + pad)
             local ty = py + pad
             actions.set_overlay_thumb(45, tx, ty, thumb_path, tw_src, th_src, disp_w, disp_h)
 
-            local text_x = tx + disp_w + math.floor(12 * sc)
-            UI.draw_text(ass, text_x, ty + math.floor(16 * sc), 4, U.ass_escape(I18N.bidi(state, '⏭  ' .. I18N.t(state, 'next_episode'))), {
-                size = 11 * sc,
-                bold = true,
-                color = '58A6FF',
-                opacity = pill_vis,
-            })
-            UI.draw_text(ass, text_x, ty + math.floor(42 * sc), 4, U.ass_escape(next_title), {
-                size = 13.5 * sc,
-                bold = true,
-                color = 'ffffff',
-                opacity = pill_vis,
-                clip = string.format('\\clip(%d,%d,%d,%d)', text_x, ty, rect.bx - pad, rect.by - pad),
-            })
+            if rtl then
+                local text_x = tx - math.floor(12 * sc)
+                UI.draw_text(ass, text_x, ty + math.floor(16 * sc), 6, U.ass_escape(I18N.bidi(state, I18N.t(state, 'next_episode'))), {
+                    size = 11.5 * sc,
+                    bold = true,
+                    color = 'FFA658',
+                    opacity = pill_vis,
+                })
+                UI.draw_text(ass, text_x, ty + math.floor(42 * sc), 6, U.ass_escape(next_title), {
+                    size = 13.5 * sc,
+                    bold = true,
+                    color = 'ffffff',
+                    opacity = pill_vis,
+                    clip = string.format('\\clip(%d,%d,%d,%d)', rect.ax + pad, ty, text_x, rect.by - pad),
+                })
+            else
+                local text_x = tx + disp_w + math.floor(12 * sc)
+                UI.draw_text(ass, text_x, ty + math.floor(16 * sc), 4, U.ass_escape(I18N.bidi(state, I18N.t(state, 'next_episode'))), {
+                    size = 11.5 * sc,
+                    bold = true,
+                    color = 'FFA658',
+                    opacity = pill_vis,
+                })
+                UI.draw_text(ass, text_x, ty + math.floor(42 * sc), 4, U.ass_escape(next_title), {
+                    size = 13.5 * sc,
+                    bold = true,
+                    color = 'ffffff',
+                    opacity = pill_vis,
+                    clip = string.format('\\clip(%d,%d,%d,%d)', text_x, ty, rect.bx - pad, rect.by - pad),
+                })
+            end
 
             actions.register_hitbox(rect, function()
                 actions.clear_overlay_thumb(45)
@@ -616,30 +646,54 @@ local function render_skip_pill(ass)
 
     actions.clear_overlay_thumb(45)
     local label = seg.is_next_ep
-        and ('⏭  ' .. I18N.t(state, 'next_episode'))
-        or ('⏭  ' .. I18N.t(state, 'skip_prefix') .. ' ' .. I18N.skip_category(state, seg.category))
-    local pw = math.floor((UI.estimate_text_width(label, 15, true) + 38) * sc)
-    local ph = math.floor(44 * sc)
-    local px = w - pw - math.floor(40 * sc)
-    local py = h - math.floor((state.vis > 0.05 and 248 or 76) * sc)
+        and I18N.t(state, 'next_episode')
+        or (I18N.t(state, 'skip_prefix') .. ' ' .. I18N.skip_category(state, seg.category))
+    local icon_sz = math.floor(14 * sc)
+    local pad_x = math.floor(16 * sc)
+    local gap = math.floor(9 * sc)
+    local pw = math.floor(UI.estimate_text_width(label, 14.5 * sc, true) + pad_x * 2 + icon_sz + gap + stripe_w)
+    local ph = math.floor(42 * sc)
+    local px = rtl and edge_x or (w - pw - edge_x)
+    local py = fixed_bottom - ph
 
     local rect = {ax = px, ay = py, bx = px + pw, by = py + ph}
     local hov = U.in_rect(state.mouse_x, state.mouse_y, rect)
 
     UI.draw_rect(ass, rect.ax, rect.ay, rect.bx, rect.by, {
-        color = hov and 'ffffff' or '161210',
-        opacity = (hov and 0.95 or 0.90) * pill_vis,
+        color = hov and '30251E' or '121314',
+        opacity = (hov and 0.96 or 0.92) * pill_vis,
         radius = math.floor(12 * sc),
-        border = 1.5 * sc,
-        border_color = 'ffffff',
-        border_opacity = 0.65 * pill_vis,
+        border = 1.4 * sc,
+        border_color = hov and 'FFA658' or 'ffffff',
+        border_opacity = (hov and 0.90 or 0.30) * pill_vis,
     })
-    UI.draw_text(ass, (rect.ax + rect.bx) / 2, (rect.ay + rect.by) / 2, 5, U.ass_escape(I18N.bidi(state, label)), {
-        size = 15 * sc,
-        bold = true,
-        color = hov and '12100E' or 'ffffff',
+    local s_ax = rtl and (rect.bx - stripe_w - math.floor(2 * sc)) or (rect.ax + math.floor(2 * sc))
+    UI.draw_rect(ass, s_ax, rect.ay + math.floor(9 * sc), s_ax + stripe_w, rect.by - math.floor(9 * sc), {
+        color = 'FFA658',
         opacity = pill_vis,
+        radius = math.floor(2 * sc),
     })
+
+    local cy = (rect.ay + rect.by) / 2
+    if rtl then
+        local icon_cx = rect.ax + pad_x + math.floor(icon_sz / 2)
+        UI.draw_icon(ass, 'next', icon_cx, cy, icon_sz, hov and 'FFD0A6' or 'FFA658', pill_vis)
+        UI.draw_text(ass, rect.bx - stripe_w - pad_x, cy, 6, U.ass_escape(I18N.bidi(state, label)), {
+            size = 14.5 * sc,
+            bold = true,
+            color = 'ffffff',
+            opacity = pill_vis,
+        })
+    else
+        local icon_cx = rect.bx - pad_x - math.floor(icon_sz / 2)
+        UI.draw_icon(ass, 'next', icon_cx, cy, icon_sz, hov and 'FFD0A6' or 'FFA658', pill_vis)
+        UI.draw_text(ass, rect.ax + stripe_w + pad_x, cy, 4, U.ass_escape(I18N.bidi(state, label)), {
+            size = 14.5 * sc,
+            bold = true,
+            color = 'ffffff',
+            opacity = pill_vis,
+        })
+    end
     actions.register_hitbox(rect, function()
         actions.skip_current_segment()
     end)
@@ -720,6 +774,44 @@ local default_shortcut_catalog = {
 }
 
 local active_dynamic_binds = {}
+local suppress_toast_until = 0
+
+local function shortcut_notify_path()
+    return mp.command_native({'expand-path', '~~/iosd_shortcut_notify.json'})
+end
+
+local function load_shortcut_notify_map()
+    local p = shortcut_notify_path()
+    if not p then return {} end
+    local f = io.open(p, 'r')
+    if not f then return {} end
+    local raw = f:read('*a')
+    f:close()
+    local data = utils.parse_json(raw or '')
+    return type(data) == 'table' and data or {}
+end
+
+local function save_shortcut_notify_map()
+    local p = shortcut_notify_path()
+    if not p then return end
+    local out = {}
+    for _, item in ipairs(state.shortcut_catalog or {}) do
+        if item.notify == false then
+            out[item.id] = false
+        end
+    end
+    local f = io.open(p, 'w')
+    if not f then return end
+    f:write(utils.format_json(out) or '{}')
+    f:close()
+end
+
+function actions.toggle_shortcut_notify(item)
+    if not item then return end
+    item.notify = (item.notify == false) and true or false
+    save_shortcut_notify_map()
+    actions.request_render()
+end
 
 local function clear_dynamic_binds()
     for _, bname in ipairs(active_dynamic_binds) do
@@ -728,7 +820,16 @@ local function clear_dynamic_binds()
     active_dynamic_binds = {}
 end
 
-local function execute_catalog_command(cmd)
+local function execute_catalog_command(item_or_cmd)
+    local cmd = item_or_cmd
+    if type(item_or_cmd) == 'table' then
+        if item_or_cmd.notify == false then
+            suppress_toast_until = mp.get_time() + 0.40
+        else
+            suppress_toast_until = 0
+        end
+        cmd = item_or_cmd.cmd
+    end
     if cmd == 'script-binding iosd/toggle-drawer' then
         actions.toggle_drawer()
     elseif cmd == 'script-binding iosd/next' then
@@ -757,7 +858,7 @@ local function apply_bilingual_bindings()
                 local bind_name = "iosd_dyn_" .. item.id .. "_" .. k_idx
                 local repeatable = item.repeatable == true
                 mp.add_forced_key_binding(k, bind_name, function()
-                    execute_catalog_command(item.cmd)
+                    execute_catalog_command(item)
                 end, {repeatable = repeatable})
                 active_dynamic_binds[#active_dynamic_binds + 1] = bind_name
             end
@@ -796,6 +897,7 @@ local function sync_catalog_to_input_conf()
 end
 
 local function load_shortcuts_catalog()
+    local notify_map = load_shortcut_notify_map()
     local catalog = {}
     for _, def in ipairs(default_shortcut_catalog) do
         catalog[#catalog + 1] = {
@@ -805,6 +907,7 @@ local function load_shortcuts_catalog()
             key = def.default_key,
             default_key = def.default_key,
             repeatable = def.repeatable or false,
+            notify = (notify_map[def.id] ~= false),
         }
     end
 
@@ -954,11 +1057,13 @@ function actions.reset_default_shortcuts()
     actions.stop_shortcut_capture()
     for _, item in ipairs(state.shortcut_catalog) do
         item.key = item.default_key
+        item.notify = true
     end
     state.shortcut_notice = {
         is_warning = false,
         text = "✓ تمت استعادة جميع الاختصارات الافتراضية وحفظها"
     }
+    save_shortcut_notify_map()
     apply_bilingual_bindings()
     save_shortcuts_to_input_conf()
     actions.request_render()
@@ -976,7 +1081,12 @@ local function get_target_sub_lift_px()
     local sc = state.ui_scale or 1.0
     local target_clearance
 
-    if state.osd_style == 'josd' then
+    if state.osd_style == 'mpc' then
+        if not state.fullscreen then
+            return 0
+        end
+        return math.max(0, MPC.get_bottom_chrome_h(state) + 12 * sc - base_sub_margin_y)
+    elseif state.osd_style == 'josd' then
         -- Tighter clearance right above the jOSD seekbar
         target_clearance = 72 * sc
     else
@@ -1029,7 +1139,7 @@ local function save_osd_conf()
     if not p then return end
     local f = io.open(p, 'w')
     if not f then return end
-    f:write('# OSD Style: iosd (Infuse/iOS) or josd (Golden Cinematic)\n')
+    f:write('# OSD Style: iosd (Infuse/iOS), josd (Golden Cinematic), or mpc (MPC-HC Dark)\n')
     f:write('osd_style=' .. tostring(state.osd_style) .. '\n')
     f:write('# OSD Language: ar (Arabic) or en (English)\n')
     f:write('osd_lang=' .. tostring(state.osd_lang) .. '\n')
@@ -1990,7 +2100,42 @@ local function run_toggle_hdr_script(arg)
     })
 end
 
-local function build_standalone_profile_conf(target_hdr)
+local function run_toggle_hdr_script_async(arg, on_done)
+    local home = os.getenv('HOME') or ''
+    local local_bin = home .. '/.local/bin/toggle-hdr.sh'
+    local script = utils.file_info(local_bin) and local_bin or 'toggle-hdr.sh'
+    mp.command_native_async({
+        name = 'subprocess',
+        args = {script, arg},
+        playback_only = false,
+        capture_stdout = true,
+        capture_stderr = true,
+    }, function()
+        if on_done then on_done() end
+    end)
+end
+
+local function is_externally_controlled()
+    if iosd_opts.live_hdr_swap == true then return true end
+    local ipc = mp.get_property('input-ipc-server')
+    if ipc and ipc ~= '' then return true end
+    local infile = mp.get_property('input-file')
+    if infile and infile ~= '' then return true end
+    local scripts = tostring(mp.get_property('scripts') or ''):lower()
+    if scripts:find('syncplay') ~= nil then return true end
+    local sp_env = os.getenv('SYNCPLAY')
+    if sp_env and sp_env ~= '' then return true end
+    local idle_opt = mp.get_property('idle')
+    if (idle_opt == 'yes' or idle_opt == 'once')
+        and mp.get_property('force-window') ~= 'no'
+        and mp.get_property('input-terminal') == 'no' then
+        return true
+    end
+    return false
+end
+actions.is_externally_controlled = is_externally_controlled
+
+local function load_find_profile_configs()
     local home = os.getenv('HOME') or ''
     local xdg_cfg = os.getenv('XDG_CONFIG_HOME')
     local xdg_cache = os.getenv('XDG_CACHE_HOME')
@@ -1998,8 +2143,6 @@ local function build_standalone_profile_conf(target_hdr)
     local cache_dir = (xdg_cache and xdg_cache ~= '') and (xdg_cache .. '/find') or (home .. '/.cache/find')
     local shader_cache = cache_dir .. '/mpv_shaders'
     local fonts_dir = home .. '/.local/share/fonts'
-
-    mp.command_native({name = 'subprocess', args = {'mkdir', '-p', shader_cache}, playback_only = false})
 
     local both_raw, sdr_raw, hdr_raw = DEFAULT_MPV_BOTH, DEFAULT_MPV_SDR, DEFAULT_MPV_HDR
     local cf = io.open(cfg_dir .. '/config.json', 'r')
@@ -2019,6 +2162,55 @@ local function build_standalone_profile_conf(target_hdr)
             end
         end
     end
+
+    return both_raw, sdr_raw, hdr_raw, cache_dir, shader_cache, fonts_dir
+end
+
+local function parse_profile_kv(raw_str, shader_cache, fonts_dir)
+    local ordered, map = {}, {}
+    local expanded = (raw_str or ''):gsub('{shader_cache}', shader_cache or ''):gsub('{fonts_dir}', fonts_dir or '')
+    for line in expanded:gmatch('[^\r\n]+') do
+        local ln = U.trim(line)
+        if ln ~= '' and ln:sub(1, 1) ~= '#' and ln:sub(1, 1) ~= '[' then
+            local k, v = ln:match('^([^=]+)=(.*)$')
+            if k then
+                local nk = U.trim(k):gsub('_', '-')
+                if nk ~= 'profile-cond' then
+                    local nv = U.trim(v or '')
+                    if (#nv >= 2) and ((nv:sub(1, 1) == '"' and nv:sub(-1) == '"') or (nv:sub(1, 1) == "'" and nv:sub(-1) == "'")) then
+                        nv = nv:sub(2, -2)
+                    end
+                    ordered[#ordered + 1] = {k = nk, v = nv}
+                    map[nk] = nv
+                end
+            end
+        end
+    end
+    return ordered, map
+end
+
+local live_hdr_baseline = {}
+local LIVE_SKIP_KEYS = {
+    vo = true,
+    ['gpu-api'] = true,
+    ['gpu-shader-cache-dir'] = true,
+    profile = true,
+    ['profile-cond'] = true,
+    osc = true,
+    ['osd-bar'] = true,
+    ['input-default-bindings'] = true,
+    ['input-vo-keyboard'] = true,
+    ['keep-open'] = true,
+    ['save-position-on-quit'] = true,
+    ['osd-on-seek'] = true,
+    ['msg-level'] = true,
+    ['sub-fonts-dir'] = true,
+    hwdec = true,
+}
+
+local function build_standalone_profile_conf(target_hdr)
+    local both_raw, sdr_raw, hdr_raw, cache_dir, shader_cache, fonts_dir = load_find_profile_configs()
+    mp.command_native({name = 'subprocess', args = {'mkdir', '-p', shader_cache}, playback_only = false})
 
     local function fmt_vars(s)
         return s:gsub('{shader_cache}', shader_cache):gsub('{fonts_dir}', fonts_dir)
@@ -2080,6 +2272,7 @@ local function build_standalone_profile_conf(target_hdr)
 end
 
 function actions.toggle_auto_hdr_swap()
+    if state.from_find then return end
     state.auto_hdr_swap = not state.auto_hdr_swap
     save_osd_conf()
     actions.toast('🎬 ' .. I18N.t(state, 'opt_auto_hdr_swap') .. ': ' .. (state.auto_hdr_swap and I18N.t(state, 'on') or I18N.t(state, 'disabled')), 1800)
@@ -2095,7 +2288,66 @@ function actions.close_hdr_dialog()
     actions.request_render()
 end
 
-function actions.perform_hdr_swap(target_hdr)
+function actions.apply_hdr_profile_live(target_hdr)
+    if state.from_find then return end
+    local cur_path = mp.get_property('path') or state.file_path or ''
+    state.hdr_dialog_target = nil
+    if state.active_popup == 'hdr_swap_dialog' then
+        state.active_popup = nil
+    end
+
+    local both_raw, sdr_raw, hdr_raw, _, shader_cache, fonts_dir = load_find_profile_configs()
+    local _, both_map = parse_profile_kv(both_raw, shader_cache, fonts_dir)
+    local sdr_kv = parse_profile_kv(sdr_raw, shader_cache, fonts_dir)
+    local hdr_kv = parse_profile_kv(hdr_raw, shader_cache, fonts_dir)
+
+    for _, kv in ipairs(hdr_kv) do
+        if not LIVE_SKIP_KEYS[kv.k] and live_hdr_baseline[kv.k] == nil then
+            live_hdr_baseline[kv.k] = mp.get_property(kv.k)
+        end
+    end
+    for _, kv in ipairs(sdr_kv) do
+        if not LIVE_SKIP_KEYS[kv.k] and live_hdr_baseline[kv.k] == nil then
+            live_hdr_baseline[kv.k] = mp.get_property(kv.k)
+        end
+    end
+
+    local ext_ctrl = is_externally_controlled()
+    run_toggle_hdr_script_async(target_hdr and '--on' or '--off', function()
+        if target_hdr then
+            for _, kv in ipairs(hdr_kv) do
+                if not LIVE_SKIP_KEYS[kv.k] and not (ext_ctrl and kv.k == 'hr-seek') then
+                    mp.set_property(kv.k, kv.v)
+                end
+            end
+            if mp.get_property('target-colorspace-hint') ~= 'yes' then
+                mp.set_property('target-colorspace-hint', 'yes')
+            end
+        else
+            for _, kv in ipairs(hdr_kv) do
+                if not LIVE_SKIP_KEYS[kv.k] and not (ext_ctrl and kv.k == 'hr-seek') then
+                    local restore_v = live_hdr_baseline[kv.k]
+                    if restore_v == nil then restore_v = both_map[kv.k] end
+                    if restore_v ~= nil then
+                        mp.set_property(kv.k, restore_v)
+                    end
+                end
+            end
+            for _, kv in ipairs(sdr_kv) do
+                if not LIVE_SKIP_KEYS[kv.k] and not (ext_ctrl and kv.k == 'hr-seek') then
+                    mp.set_property(kv.k, kv.v)
+                end
+            end
+        end
+        state.standalone_hdr = (target_hdr == true)
+        state.hdr_swapped = true
+        state.hdr_swapped_path = cur_path
+        actions.toast('🎬 ' .. I18N.t(state, target_hdr and 'toast_hdr_live_on' or 'toast_hdr_live_off'), 2000, {force = true})
+        actions.request_render()
+    end)
+end
+
+local function perform_hdr_swap_restart(target_hdr)
     local cur_path = mp.get_property('path') or state.file_path
     if not cur_path or cur_path == '' then return end
 
@@ -2211,6 +2463,32 @@ function actions.perform_hdr_swap(target_hdr)
     end)
 end
 
+function actions.perform_hdr_swap(target_hdr)
+    if state.from_find then return end
+    if is_externally_controlled() then
+        actions.apply_hdr_profile_live(target_hdr)
+        return
+    end
+
+    local both_raw, sdr_raw, hdr_raw, _, shader_cache, fonts_dir = load_find_profile_configs()
+    local _, both_map = parse_profile_kv(both_raw, shader_cache, fonts_dir)
+    local _, mode_map = parse_profile_kv(target_hdr and hdr_raw or sdr_raw, shader_cache, fonts_dir)
+
+    local need_vo = mode_map['vo'] or both_map['vo']
+    local cur_vo = mp.get_property('current-vo') or mp.get_property('vo') or ''
+    local need_api = mode_map['gpu-api'] or both_map['gpu-api']
+    local cur_api = mp.get_property('gpu-api') or ''
+
+    local vo_mismatch = need_vo and need_vo ~= '' and need_vo ~= 'auto' and cur_vo ~= '' and cur_vo ~= need_vo
+    local api_mismatch = need_api and need_api ~= '' and need_api ~= 'auto' and cur_api ~= '' and cur_api ~= 'auto' and cur_api ~= need_api
+
+    if vo_mismatch or api_mismatch then
+        perform_hdr_swap_restart(target_hdr)
+    else
+        actions.apply_hdr_profile_live(target_hdr)
+    end
+end
+
 local function check_standalone_hdr_mismatch()
     if state.from_find or state.restarting_for_hdr then return end
     local cur_path = state.file_path or mp.get_property('path') or ''
@@ -2254,16 +2532,21 @@ mp.observe_property('idle-active', 'bool', function(_, idle)
     state.idle = (idle == true)
     if idle and not idle_clip_checked then
         idle_clip_checked = true
-        mp.add_timeout(0.25, function()
-            if mp.get_property_bool('idle-active', false) and not state.active_popup then
-                local urls = actions.get_clipboard_urls()
-                if #urls > 0 then
-                    actions.open_stream_dialog(urls)
-                else
-                    actions.open_manual_stream_dialog()
+        if state.osd_style == 'mpc' then
+            state.target_vis = 1.0
+            state.vis = 1.0
+        else
+            mp.add_timeout(0.25, function()
+                if mp.get_property_bool('idle-active', false) and not state.active_popup and state.osd_style ~= 'mpc' then
+                    local urls = actions.get_clipboard_urls()
+                    if #urls > 0 then
+                        actions.open_stream_dialog(urls)
+                    else
+                        actions.open_manual_stream_dialog()
+                    end
                 end
-            end
-        end)
+            end)
+        end
     elseif not idle then
         idle_clip_checked = false
         if state.active_popup == 'stream_dialog' or state.active_popup == 'stream_manual_dialog' then
@@ -2273,14 +2556,41 @@ mp.observe_property('idle-active', 'bool', function(_, idle)
     actions.request_render()
 end)
 
-function actions.toggle_osd_style()
-    state.osd_style = (state.osd_style == 'josd') and 'iosd' or 'josd'
+function actions.get_osd_style_label()
+    if state.osd_style == 'josd' then return 'jOSD'
+    elseif state.osd_style == 'mpc' then return 'MPC-HC'
+    else return 'iOSD' end
+end
+
+function actions.set_osd_style(new_style)
+    if new_style ~= 'iosd' and new_style ~= 'josd' and new_style ~= 'mpc' then return end
+    local prev = state.osd_style
+    if prev == new_style then return end
+    if prev == 'mpc' then
+        MPC.on_deactivate(state, actions)
+    end
+    state.osd_style = new_style
     state.active_popup = nil
     last_ass_text = ''
+    if new_style == 'mpc' then
+        MPC.on_activate(state, actions)
+    end
     update_sub_lift()
     save_osd_conf()
-    actions.toast('🎨 ' .. I18N.t(state, 'toast_style') .. ': ' .. state.osd_style:upper(), 1800)
+    actions.toast('🎨 ' .. I18N.t(state, 'toast_style') .. ': ' .. actions.get_osd_style_label(), 1800)
     actions.request_render()
+end
+
+function actions.toggle_osd_style()
+    local next_style
+    if state.osd_style == 'iosd' then
+        next_style = 'josd'
+    elseif state.osd_style == 'josd' then
+        next_style = 'mpc'
+    else
+        next_style = 'iosd'
+    end
+    actions.set_osd_style(next_style)
 end
 
 function actions.toggle_osd_lang()
@@ -2297,8 +2607,14 @@ function actions.toggle_raw_names()
 end
 
 local toast_timer = nil
-function actions.toast(msg, duration_ms)
+function actions.toast(msg, duration_ms, opts)
     if not msg or msg == '' then return end
+    if not (opts and opts.force) and mp.get_time() < suppress_toast_until then return end
+    if state.osd_style == 'mpc' then
+        MPC.set_status_msg(msg, duration_ms)
+        actions.request_render()
+        return
+    end
     state.toast_text = tostring(msg)
     state.toast_target = 1.0
     if toast_timer then toast_timer:kill() end
@@ -2396,27 +2712,29 @@ local function render_hold_speed_pill(ass)
     if not state.hold_speed_active then return end
     local sc = state.ui_scale or 1.0
     local is_j = (state.osd_style == 'josd')
-    local txt = '⚡ 2.0x'
-    local font_sz = 18 * sc
+    local is_m = (state.osd_style == 'mpc')
+    local txt = is_m and '2.0x  >>' or '⚡ 2.0x'
+    local font_sz = (is_m and 16 or 18) * sc
     local tw = UI.estimate_text_width(txt, font_sz, true)
-    local pw = tw + math.floor(40 * sc)
-    local ph = math.floor(42 * sc)
+    local pw = tw + math.floor((is_m and 28 or 40) * sc)
+    local ph = math.floor((is_m and 32 or 42) * sc)
     local cx = math.floor(state.width / 2)
     local cy = math.floor(44 * sc)
     local ax, ay, bx, by = cx - math.floor(pw / 2), cy - math.floor(ph / 2), cx + math.floor(pw / 2), cy + math.floor(ph / 2)
 
     UI.draw_rect(ass, ax, ay, bx, by, {
-        color = is_j and '0E1012' or '161210',
-        opacity = 0.94,
-        radius = math.floor(21 * sc),
-        border = 1.4 * sc,
-        border_color = is_j and '23A6F5' or 'ffffff',
-        border_opacity = is_j and 0.80 or 0.35,
+        color = is_m and '282828' or (is_j and '0E1012' or '161210'),
+        opacity = is_m and 0.96 or 0.94,
+        radius = is_m and 0 or math.floor(21 * sc),
+        border = is_m and 1 or (1.4 * sc),
+        border_color = is_m and 'D9A124' or (is_j and '23A6F5' or 'ffffff'),
+        border_opacity = is_m and 1.0 or (is_j and 0.80 or 0.35),
     })
     UI.draw_text(ass, cx, cy, 5, txt, {
         size = font_sz,
         bold = true,
-        color = is_j and 'B0E7FF' or 'ffffff',
+        font = is_m and 'Segoe UI' or nil,
+        color = is_m and 'FFFFFF' or (is_j and 'B0E7FF' or 'ffffff'),
         opacity = 1.0,
     })
 end
@@ -2460,7 +2778,9 @@ local function render()
     sb_hitboxes = {}
     local ass = UI.new_ass()
 
-    if state.osd_style == 'josd' then
+    if state.osd_style == 'mpc' then
+        MPC.render(ass, state, actions)
+    elseif state.osd_style == 'josd' then
         JOSD.render(ass, state, actions)
     else
         if state.vis > 0.01 or state.drawer_vis > 0.01 then
@@ -2642,6 +2962,9 @@ local function is_interactive_area(x, y)
 end
 
 local hide_timer = mp.add_timeout(1.3, function()
+    if state.osd_style == 'mpc' and (not state.fullscreen or MPC.has_open_overlay()) then
+        return
+    end
     if state.seeking or state.vol_dragging or state.active_popup or state.drawer_open or is_interactive_area(state.mouse_x, state.mouse_y) then
         return
     end
@@ -2968,6 +3291,10 @@ mp.observe_property('mouse-pos', 'native', function(_, m)
         if not state.sb_drag then
             state.seeking = false
             state.vol_dragging = false
+            if state.osd_style == 'mpc' then
+                MPC.on_mouse_leave(state, actions)
+                return
+            end
             if not state.active_popup and not state.drawer_open then
                 state.target_vis = 0.0
                 start_anim()
@@ -2980,13 +3307,17 @@ mp.observe_property('mouse-pos', 'native', function(_, m)
     state.mouse_x, state.mouse_y = m.x, m.y
 
     if moved then
-        wake_osd()
+        if state.osd_style ~= 'mpc' then
+            wake_osd()
+        end
         if state.sb_drag then
             update_scrollbar_drag()
         elseif state.seeking then
             actions.seek_from_mouse()
         elseif state.vol_dragging then
             actions.vol_from_mouse()
+        elseif state.osd_style == 'mpc' then
+            MPC.on_mouse_move(m, state, actions)
         else
             local key = hover_key(m.x, m.y)
             local on_slider = U.in_rect(m.x, m.y, state.slider_rect)
@@ -3044,6 +3375,11 @@ mp.add_forced_key_binding('MBTN_LEFT', 'ios_osd_mbtn_left', function(ev)
             end
         end
 
+        -- 0.5 MPC-HC open menus / dialogs consume clicks first
+        if state.osd_style == 'mpc' and MPC.handle_left_down(state, actions, hitboxes) then
+            return
+        end
+
         -- 1. If popup is open and clicked outside, close it
         if state.active_popup then
             if U.in_rect(state.mouse_x, state.mouse_y, state.popup_rect) then
@@ -3068,7 +3404,7 @@ mp.add_forced_key_binding('MBTN_LEFT', 'ios_osd_mbtn_left', function(ev)
         end
 
         -- 2. Check interactive hitboxes (including Skip Intro pill when OSD is hidden)
-        if state.vis > 0.1 or state.active_skip_segment then
+        if state.osd_style == 'mpc' or state.vis > 0.1 or state.active_skip_segment then
             for i = #hitboxes, 1, -1 do
                 if U.in_rect(state.mouse_x, state.mouse_y, hitboxes[i].rect) then
                     hitboxes[i].on_click()
@@ -3101,8 +3437,13 @@ mp.add_forced_key_binding('MBTN_LEFT', 'ios_osd_mbtn_left', function(ev)
         end
         if mbtn_left_for_pause then
             mbtn_left_for_pause = false
-            mp.command('cycle pause')
+            if state.osd_style == 'mpc' then
+                MPC.handle_mouse_event('click', state, actions)
+            else
+                mp.command('cycle pause')
+            end
         end
+        if state.osd_style == 'mpc' then MPC.handle_left_up(state, actions) end
         if state.seeking then actions.seek_from_mouse(true) end
         state.seeking = false
         state.last_seek_pct = nil
@@ -3119,7 +3460,17 @@ mp.add_forced_key_binding('MBTN_LEFT_DBL', 'ios_osd_mbtn_left_dbl', function()
     if state.seeking or state.vol_dragging or state.sb_drag or is_interactive_area(state.mouse_x, state.mouse_y) then
         return
     end
-    mp.command('cycle fullscreen')
+    if state.osd_style == 'mpc' then
+        MPC.handle_mouse_event('dblclick', state, actions)
+    else
+        mp.command('cycle fullscreen')
+    end
+end)
+
+mp.add_forced_key_binding('MBTN_MID', 'ios_osd_mbtn_mid', function()
+    if state.osd_style == 'mpc' then
+        MPC.handle_mouse_event('middleclick', state, actions)
+    end
 end)
 
 mp.add_forced_key_binding('MBTN_RIGHT', 'ios_osd_mbtn_right', function()
@@ -3132,11 +3483,28 @@ mp.add_forced_key_binding('MBTN_RIGHT', 'ios_osd_mbtn_right', function()
             end
         end
     end
+    if state.osd_style == 'mpc' then
+        MPC.handle_mouse_event('rightclick', state, actions)
+    end
+end)
+
+mp.add_forced_key_binding('Ctrl+WHEEL_UP', 'ios_osd_ctrl_wheel_up', function()
+    if state.osd_style == 'mpc' then
+        MPC.handle_mouse_event('ctrl_wheel_up', state, actions)
+    end
+end)
+
+mp.add_forced_key_binding('Ctrl+WHEEL_DOWN', 'ios_osd_ctrl_wheel_down', function()
+    if state.osd_style == 'mpc' then
+        MPC.handle_mouse_event('ctrl_wheel_down', state, actions)
+    end
 end)
 
 mp.add_forced_key_binding('WHEEL_UP', 'ios_osd_wheel_up', function()
     local sc = state.ui_scale or 1.0
-    if state.active_popup == 'shortcuts' and U.in_rect(state.mouse_x, state.mouse_y, state.popup_rect) then
+    if state.osd_style == 'mpc' and MPC.handle_wheel(-1, state, actions) then
+        return
+    elseif state.active_popup == 'shortcuts' and U.in_rect(state.mouse_x, state.mouse_y, state.popup_rect) then
         state.shortcuts_scroll_y = math.max(0, (state.shortcuts_scroll_y or 0) - math.floor(46 * sc))
         actions.request_render()
     elseif state.active_popup and U.in_rect(state.mouse_x, state.mouse_y, state.popup_rect) then
@@ -3152,6 +3520,8 @@ mp.add_forced_key_binding('WHEEL_UP', 'ios_osd_wheel_up', function()
         mp.command('no-osd add volume 5')
     elseif state.vis > 0.1 and U.in_rect(state.mouse_x, state.mouse_y, state.slider_rect) then
         mp.commandv('seek', 5, 'relative+exact')
+    elseif state.osd_style == 'mpc' then
+        MPC.handle_mouse_event('wheel_up', state, actions)
     else
         mp.command('no-osd add volume 5')
         wake_osd()
@@ -3160,7 +3530,9 @@ end)
 
 mp.add_forced_key_binding('WHEEL_DOWN', 'ios_osd_wheel_down', function()
     local sc = state.ui_scale or 1.0
-    if state.active_popup == 'shortcuts' and U.in_rect(state.mouse_x, state.mouse_y, state.popup_rect) then
+    if state.osd_style == 'mpc' and MPC.handle_wheel(1, state, actions) then
+        return
+    elseif state.active_popup == 'shortcuts' and U.in_rect(state.mouse_x, state.mouse_y, state.popup_rect) then
         state.shortcuts_scroll_y = (state.shortcuts_scroll_y or 0) + math.floor(46 * sc)
         actions.request_render()
     elseif state.active_popup and U.in_rect(state.mouse_x, state.mouse_y, state.popup_rect) then
@@ -3176,6 +3548,8 @@ mp.add_forced_key_binding('WHEEL_DOWN', 'ios_osd_wheel_down', function()
         mp.command('no-osd add volume -5')
     elseif state.vis > 0.1 and U.in_rect(state.mouse_x, state.mouse_y, state.slider_rect) then
         mp.commandv('seek', -5, 'relative+exact')
+    elseif state.osd_style == 'mpc' then
+        MPC.handle_mouse_event('wheel_down', state, actions)
     else
         mp.command('no-osd add volume -5')
         wake_osd()
@@ -3200,7 +3574,12 @@ end)
 
 mp.observe_property('pause', 'bool', function(_, v)
     state.pause = v
-    if state.vis > 0.01 or state.osd_style == 'josd' then actions.request_render() end
+    if state.osd_style == 'mpc' then
+        MPC.on_pause_changed(v, state)
+        actions.request_render()
+    elseif state.vis > 0.01 or state.osd_style == 'josd' then
+        actions.request_render()
+    end
 end)
 
 local last_rendered_sec = -1
@@ -3272,6 +3651,9 @@ watch_toast('sub-scale', 'number', function(v)
 end)
 watch_toast('sub-pos', 'number', function(v)
     return '↕ ' .. I18N_main.t(state, 'opt_sub_pos') .. ': ' .. string.format('%d%%', math.floor((v or 100) + 0.5))
+end)
+watch_toast('sub-visibility', 'bool', function(v)
+    return '💬 ' .. I18N_main.t(state, v and 'toast_sub_vis_on' or 'toast_sub_vis_off')
 end)
 watch_toast('audio-delay', 'number', function(v)
     return '⏱ ' .. I18N_main.t(state, 'opt_audio_delay') .. ': ' .. string.format('%+.1fs', v or 0)
@@ -3384,7 +3766,15 @@ mp.observe_property('mute', 'bool', function(_, v)
     last_mute_toast = m
     if state.vis > 0.01 then actions.request_render() end
 end)
-mp.observe_property('fullscreen', 'bool', function(_, v) state.fullscreen = v or false; if state.vis > 0.01 then actions.request_render() end end)
+mp.observe_property('fullscreen', 'bool', function(_, v)
+    state.fullscreen = v or false
+    if state.osd_style == 'mpc' then
+        MPC.on_fullscreen_changed(state.fullscreen, state)
+        actions.request_render()
+    elseif state.vis > 0.01 then
+        actions.request_render()
+    end
+end)
 mp.observe_property('media-title', 'string', function(_, v)
     state.media_title = v or ""
     refresh_episodes()
@@ -3429,6 +3819,9 @@ mp.register_event('end-file', function(ev)
         actions.toast('⚠ ' .. I18N.t(state, 'toast_stream_err') .. err_detail, 3200)
     elseif was_opening and ev and ev.reason == 'eof' then
         actions.toast('⚠ ' .. I18N.t(state, 'toast_stream_err'), 2800)
+    end
+    if state.osd_style == 'mpc' then
+        MPC.on_eof(ev, state, actions)
     end
     actions.request_render()
 end)
@@ -3513,11 +3906,15 @@ mp.register_event('file-loaded', function()
         update_stream_session_progress(true)
     end
 
+    if state.osd_style == 'mpc' then
+        MPC.on_file_loaded(state, actions)
+    end
     wake_osd()
     actions.request_render()
 end)
 
 mp.register_event('shutdown', function()
+    MPC.on_shutdown()
     if state.active_stream_session then
         update_stream_session_progress(true)
     end
@@ -3549,8 +3946,16 @@ mp.add_key_binding(nil, 'toggle-drawer', function() actions.toggle_drawer() end)
 mp.add_key_binding(nil, 'skip-segment', function() actions.skip_current_segment() end)
 mp.add_key_binding(nil, 'toggle-ui', function() actions.toggle_ui() end)
 
+-- Expose persistence helpers to MPC-HC Options dialog
+actions.save_osd_conf = save_osd_conf
+actions.save_shortcuts_to_input_conf = save_shortcuts_to_input_conf
+actions.apply_bilingual_bindings = apply_bilingual_bindings
+
 -- Initialize Shortcuts Catalog & Bilingual Keybindings on startup
 load_shortcuts_catalog()
+if state.osd_style == 'mpc' then
+    MPC.on_activate(state, actions)
+end
 
 -- مراقبة الإطارات المتأخرة أثناء ظهور الواجهة لتشخيص الأداء
 mp.observe_property('vo-delayed-frame-count', 'number', function(_, v)

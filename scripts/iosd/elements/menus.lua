@@ -126,6 +126,8 @@ local function render_shortcuts_modal(ass, state, actions)
     end
 
     -- List of All Possible & Active Shortcuts
+    local rtl = I18N.is_rtl(state)
+    local is_j = (state.osd_style == 'josd')
     local list_ay = mrect.ay + math.floor(86 * sc)
     local list_by = mrect.by - math.floor(18 * sc)
     local view_h = list_by - list_ay
@@ -148,6 +150,10 @@ local function render_shortcuts_modal(ass, state, actions)
         end
     end
 
+    local row_clip = string.format('\\clip(%d,%d,%d,%d)', mrect.ax, list_ay, mrect.bx, list_by)
+    local notify_w = math.floor(80 * sc)
+    local pill_gap = math.floor(8 * sc)
+
     for idx, item in ipairs(catalog) do
         local ry = list_ay + (idx - 1) * (row_h + gap) - state.shortcuts_scroll_y
         if ry + row_h >= list_ay and ry <= list_by then
@@ -161,32 +167,19 @@ local function render_shortcuts_modal(ass, state, actions)
             local is_capturing = state.capturing_shortcut and state.capturing_shortcut.id == item.id
             local norm_k = item.key and U.normalize_key(item.key) or nil
             local is_dup = norm_k and (key_counts[norm_k] or 0) > 1
+            local notify_on = (item.notify ~= false)
 
             UI.draw_rect(ass, rrect.ax, rrect.ay, rrect.bx, rrect.by, {
-                color = is_capturing and '58A6FF' or (is_dup and '3842AA' or (hov and 'ffffff' or '262422')),
+                color = is_capturing and (is_j and '23A6F5' or '58A6FF') or (is_dup and '3842AA' or (hov and 'ffffff' or '262422')),
                 opacity = (is_capturing and 0.30 or (is_dup and 0.35 or (hov and 0.14 or 0.70))) * vis,
                 radius = math.floor(8 * sc),
                 border = (is_capturing or is_dup) and math.max(1, math.floor(1 * sc)) or 0,
                 border_color = is_dup and '5566FF' or 'ffffff',
                 border_opacity = 0.60 * vis,
-                clip = string.format('\\clip(%d,%d,%d,%d)', mrect.ax, list_ay, mrect.bx, list_by),
+                clip = row_clip,
             })
 
-            local status_dot = (item.key and item.key ~= "") and "●  " or "○  "
-            local title_text = status_dot .. item.title
-            if is_dup then
-                title_text = title_text .. "  ⚠ " .. I18N.t(state, 'duplicate')
-            end
-
-            UI.draw_text(ass, rrect.ax + math.floor(14 * sc), rrect.ay + row_h / 2, 4, U.ass_escape(title_text), {
-                size = 13.5 * sc,
-                bold = (item.key and item.key ~= "") or false,
-                color = is_dup and '8899FF' or 'ffffff',
-                opacity = vis,
-                clip = string.format('\\clip(%d,%d,%d,%d)', rrect.ax, math.max(list_ay, rrect.ay), rrect.bx - math.floor(200 * sc), math.min(list_by, rrect.by)),
-            })
-
-            -- Key Pill on Right
+            -- Key Pill
             local key_label = I18N.t(state, 'unbound')
             if is_capturing then
                 key_label = I18N.t(state, 'press_key')
@@ -199,29 +192,103 @@ local function render_shortcuts_modal(ass, state, actions)
                 end
             end
 
-            local pill_w = math.max(math.floor(130 * sc), UI.estimate_text_width(key_label, 12.5 * sc, true) + math.floor(24 * sc))
-            local prect = {
-                ax = rrect.bx - pill_w - math.floor(10 * sc),
-                ay = rrect.ay + math.floor(6 * sc),
-                bx = rrect.bx - math.floor(10 * sc),
-                by = rrect.by - math.floor(6 * sc)
-            }
+            local pill_w = math.max(math.floor(124 * sc), UI.estimate_text_width(key_label, 12.5 * sc, true) + math.floor(24 * sc))
+            local prect, nrect
+            if rtl then
+                prect = {
+                    ax = rrect.ax + math.floor(10 * sc),
+                    ay = rrect.ay + math.floor(6 * sc),
+                    bx = rrect.ax + math.floor(10 * sc) + pill_w,
+                    by = rrect.by - math.floor(6 * sc)
+                }
+                nrect = {
+                    ax = prect.bx + pill_gap,
+                    ay = rrect.ay + math.floor(6 * sc),
+                    bx = prect.bx + pill_gap + notify_w,
+                    by = rrect.by - math.floor(6 * sc)
+                }
+            else
+                prect = {
+                    ax = rrect.bx - pill_w - math.floor(10 * sc),
+                    ay = rrect.ay + math.floor(6 * sc),
+                    bx = rrect.bx - math.floor(10 * sc),
+                    by = rrect.by - math.floor(6 * sc)
+                }
+                nrect = {
+                    ax = prect.ax - pill_gap - notify_w,
+                    ay = rrect.ay + math.floor(6 * sc),
+                    bx = prect.ax - pill_gap,
+                    by = rrect.by - math.floor(6 * sc)
+                }
+            end
+
+            local status_dot = (item.key and item.key ~= "") and "●  " or "○  "
+            local title_text = status_dot .. item.title
+            if is_dup then
+                title_text = title_text .. "  ⚠ " .. I18N.t(state, 'duplicate')
+            end
+
+            if rtl then
+                UI.draw_text(ass, rrect.bx - math.floor(14 * sc), rrect.ay + row_h / 2, 6, U.ass_escape(I18N.bidi(state, title_text)), {
+                    size = 13.5 * sc,
+                    bold = (item.key and item.key ~= "") or false,
+                    color = is_dup and '8899FF' or 'ffffff',
+                    opacity = vis,
+                    clip = string.format('\\clip(%d,%d,%d,%d)', nrect.bx + pill_gap, math.max(list_ay, rrect.ay), rrect.bx, math.min(list_by, rrect.by)),
+                })
+            else
+                UI.draw_text(ass, rrect.ax + math.floor(14 * sc), rrect.ay + row_h / 2, 4, U.ass_escape(title_text), {
+                    size = 13.5 * sc,
+                    bold = (item.key and item.key ~= "") or false,
+                    color = is_dup and '8899FF' or 'ffffff',
+                    opacity = vis,
+                    clip = string.format('\\clip(%d,%d,%d,%d)', rrect.ax, math.max(list_ay, rrect.ay), nrect.ax - pill_gap, math.min(list_by, rrect.by)),
+                })
+            end
+
+            -- Key Pill draw
             UI.draw_rect(ass, prect.ax, prect.ay, prect.bx, prect.by, {
                 color = 'ffffff',
                 opacity = ((item.key and item.key ~= "") and 0.18 or 0.07) * vis,
                 radius = math.floor(6 * sc),
-                clip = string.format('\\clip(%d,%d,%d,%d)', mrect.ax, list_ay, mrect.bx, list_by),
+                clip = row_clip,
             })
             UI.draw_text(ass, (prect.ax + prect.bx) / 2, (prect.ay + prect.by) / 2, 5, U.ass_escape(key_label), {
                 size = 12.5 * sc,
                 bold = true,
                 color = (item.key and item.key ~= "") and 'ffffff' or '888888',
                 opacity = vis,
-                clip = string.format('\\clip(%d,%d,%d,%d)', mrect.ax, list_ay, mrect.bx, list_by),
+                clip = row_clip,
             })
 
+            -- Notification Toggle Pill draw
+            local n_hov = U.in_rect(state.mouse_x, state.mouse_y, nrect)
+            local n_col = notify_on and (is_j and '23A6F5' or '75E0A5') or 'ffffff'
+            local n_lbl = (notify_on and '🔔 ' or '🔕 ') .. I18N.t(state, notify_on and 'shortcut_notify_on' or 'shortcut_notify_off')
+            UI.draw_rect(ass, nrect.ax, nrect.ay, nrect.bx, nrect.by, {
+                color = n_col,
+                opacity = (notify_on and (n_hov and 0.34 or 0.22) or (n_hov and 0.18 or 0.08)) * vis,
+                radius = math.floor(6 * sc),
+                border = 1 * sc,
+                border_color = n_col,
+                border_opacity = (notify_on and 0.65 or 0.20) * vis,
+                clip = row_clip,
+            })
+            UI.draw_text(ass, (nrect.ax + nrect.bx) / 2, (nrect.ay + nrect.by) / 2, 5, U.ass_escape(I18N.bidi(state, n_lbl)), {
+                size = 11.2 * sc,
+                bold = notify_on,
+                color = notify_on and (is_j and 'B0E7FF' or '98F5C0') or '999999',
+                opacity = vis,
+                clip = row_clip,
+            })
+
+            -- Register row hitbox FIRST, then Notify Pill hitbox so clicking Notify doesn't trigger key capture
             actions.register_hitbox(rrect, function()
                 actions.start_shortcut_capture(item)
+            end)
+            local n_hit = {ax = nrect.ax, ay = math.max(list_ay, nrect.ay), bx = nrect.bx, by = math.min(list_by, nrect.by)}
+            actions.register_hitbox(n_hit, function()
+                actions.toggle_shortcut_notify(item)
             end)
         end
     end
@@ -590,7 +657,7 @@ function Menus.render(ass, state, actions)
         return
     end
 
-    if state.active_popup == 'hdr_swap_dialog' and state.hdr_dialog_target then
+    if state.active_popup == 'hdr_swap_dialog' and state.hdr_dialog_target and not state.from_find then
         local sc = state.ui_scale or 1.0
         local rtl = I18N.is_rtl(state)
         local to_hdr = (state.hdr_dialog_target == 'hdr')
@@ -1068,19 +1135,41 @@ function Menus.render(ass, state, actions)
                 actions.request_render()
             end
         }
-        items[#items + 1] = {
-            left = "🎬  " .. I18N.t(state, 'opt_auto_hdr_swap'),
-            pill = state.auto_hdr_swap and I18N.t(state, 'on') or I18N.t(state, 'disabled'),
-            tone = state.auto_hdr_swap and 'on' or 'off',
-            active = state.auto_hdr_swap,
-            action = function() actions.toggle_auto_hdr_swap() end
-        }
+        if not state.from_find then
+            items[#items + 1] = {
+                left = "🎬  " .. I18N.t(state, 'opt_auto_hdr_swap'),
+                pill = state.auto_hdr_swap and I18N.t(state, 'on') or I18N.t(state, 'disabled'),
+                tone = state.auto_hdr_swap and 'on' or 'off',
+                active = state.auto_hdr_swap,
+                action = function() actions.toggle_auto_hdr_swap() end
+            }
+        end
         items[#items + 1] = {
             left = "🎨  " .. I18N.t(state, 'opt_style'),
-            pill = state.osd_style == 'josd' and 'jOSD' or 'iOSD',
+            pill = actions.get_osd_style_label() .. ' ▾',
             tone = 'accent',
-            action = function() actions.toggle_osd_style() end
+            action = function()
+                state.popup_scroll_y = 0
+                state.active_popup = 'osd_style'
+                actions.request_render()
+            end
         }
+    elseif state.active_popup == 'osd_style' then
+        local styles = {
+            {id = 'iosd', label = 'iOSD'},
+            {id = 'josd', label = 'jOSD'},
+            {id = 'mpc',  label = 'MPC-HC'},
+        }
+        for _, st in ipairs(styles) do
+            local is_cur = (state.osd_style == st.id)
+            items[#items + 1] = {
+                left = (is_cur and '●  ' or '○  ') .. st.label,
+                pill = is_cur and '✓' or nil,
+                tone = is_cur and 'on' or nil,
+                active = is_cur,
+                action = function() actions.set_osd_style(st.id) end,
+            }
+        end
     elseif state.active_popup == 'screenshots' then
         local fmt = (state.ss_format or 'png'):lower()
         local fmts = {'png', 'jpg', 'jpeg', 'webp', 'jxl', 'avif'}
@@ -1430,9 +1519,13 @@ function Menus.render(ass, state, actions)
         }
         items[#items + 1] = {
             left = "🎨  " .. I18N.t(state, 'opt_style'),
-            pill = state.osd_style == 'josd' and 'jOSD' or 'iOSD',
+            pill = actions.get_osd_style_label() .. ' ▾',
             tone = 'accent',
-            action = function() actions.toggle_osd_style() end
+            action = function()
+                state.popup_scroll_y = 0
+                state.active_popup = 'osd_style'
+                actions.request_render()
+            end
         }
         items[#items + 1] = {
             left = "🌐  " .. I18N.t(state, 'opt_lang'),

@@ -503,9 +503,13 @@ local function render_settings_panel(ass, state, actions)
         },
         {
             label = I18N.t(state, 'opt_style'),
-            status = 'jOSD',
+            status = actions.get_osd_style_label() .. ' ▾',
             tone = 'accent',
-            action = function() actions.toggle_osd_style() end,
+            action = function()
+                state.popup_scroll_y = 0
+                state.active_popup = 'osd_style'
+                actions.request_render()
+            end,
         },
         {
             label = I18N.t(state, 'opt_lang'),
@@ -905,7 +909,7 @@ function Menus.render(ass, state, actions)
         return
     end
 
-    if state.active_popup == 'hdr_swap_dialog' and state.hdr_dialog_target then
+    if state.active_popup == 'hdr_swap_dialog' and state.hdr_dialog_target and not state.from_find then
         local vis = state.vis
         local sc = state.ui_scale or 1.0
         local rtl = I18N.is_rtl(state)
@@ -1101,6 +1105,26 @@ function Menus.render(ass, state, actions)
 
     if state.active_popup == 'settings' or state.active_popup == 'extra' then
         render_settings_panel(ass, state, actions)
+        return
+    end
+
+    if state.active_popup == 'osd_style' then
+        local styles = {
+            {id = 'iosd', label = 'iOSD'},
+            {id = 'josd', label = 'jOSD'},
+            {id = 'mpc',  label = 'MPC-HC'},
+        }
+        local items = {}
+        for _, st in ipairs(styles) do
+            local is_cur = (state.osd_style == st.id)
+            items[#items + 1] = {
+                label = (is_cur and '●  ' or '○  ') .. st.label,
+                badge = is_cur and '✓' or nil,
+                active = is_cur,
+                action = function() actions.set_osd_style(st.id) end,
+            }
+        end
+        render_list_panel(ass, state, actions, I18N.t(state, 'opt_style'), I18N.t(state, 'style_sub'), 'gear', items)
         return
     end
 
@@ -1400,13 +1424,15 @@ function Menus.render(ass, state, actions)
                     actions.request_render()
                 end,
             },
-            {
+        }
+        if not state.from_find then
+            items[#items + 1] = {
                 label = '🎬  ' .. I18N.t(state, 'opt_auto_hdr_swap'),
                 badge = state.auto_hdr_swap and I18N.t(state, 'on') or I18N.t(state, 'disabled'),
                 active = state.auto_hdr_swap,
                 action = function() actions.toggle_auto_hdr_swap() end,
-            },
-        }
+            }
+        end
         render_list_panel(ass, state, actions, I18N.t(state, 'opt_more_options'), I18N.t(state, 'more_options_sub'), 'gear', items)
         return
     end
