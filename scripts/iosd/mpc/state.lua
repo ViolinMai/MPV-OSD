@@ -238,7 +238,7 @@ data.pending_favorite    = nil
 
 local ENUM_VALID = {
     ontop_mode     = {never=true, always=true, while_playing=true},
-    after_playback = {nothing=true, next_file=true, exit_fs=true, exit=true},
+    after_playback = {nothing=true, ['repeat']=true, next_file=true, exit_fs=true, exit=true},
     mpc_lang       = {en=true, ar=true},
     title_mode     = {full_path=true, filename=true, none=true},
     toolbar_align  = {left=true, center=true, right=true},

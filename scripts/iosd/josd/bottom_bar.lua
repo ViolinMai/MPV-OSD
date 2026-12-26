@@ -207,7 +207,10 @@ function BottomBar.render(ass, state, actions)
     JUI.draw_icon(ass, (state.mute or cur_vol == 0) and 'mute' or 'volume', (mute_rect.ax + mute_rect.bx) / 2, ctrl_y, math.floor(17 * sc), mute_hov and JUI.C.gold_light or JUI.C.white, 0.92 * vis)
     actions.register_hitbox(mute_rect, function() mp.command('no-osd cycle mute') end)
 
-    local has_eps = state.episodes and #state.episodes > 1
+    local has_eps = (not state.is_standalone_video) and (state.episodes ~= nil) and (#state.episodes > 1)
+    local cur_i = state.current_ep_index or 0
+    local has_prev = has_eps and cur_i > 1
+    local has_next = has_eps and cur_i > 0 and cur_i < #state.episodes
 
     -- LEFT CLUSTER (Cleaned per request: Fullscreen, Settings, Subtitles, Audio, + Episodes/Prev/Next)
     local lx = margin_x
@@ -243,10 +246,14 @@ function BottomBar.render(ass, state, actions)
             active = state.drawer_open,
             on_click = function() actions.toggle_drawer() end,
         }
+    end
+    if has_prev then
         left_btns[#left_btns + 1] = {
             id = 'prev', icon = 'prev', size = math.floor(16 * sc),
             on_click = function() actions.navigate_episode(-1) end,
         }
+    end
+    if has_next then
         left_btns[#left_btns + 1] = {
             id = 'next', icon = 'next', size = math.floor(16 * sc),
             on_click = function() actions.navigate_episode(1) end,

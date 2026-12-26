@@ -48,6 +48,11 @@ function TopBar.render(ass, state, actions)
         })
     end
 
+    local has_eps = (not state.is_standalone_video) and (state.episodes ~= nil) and (#state.episodes > 1)
+    local cur_i = state.current_ep_index or 0
+    local has_next = has_eps and cur_i > 0 and cur_i < #state.episodes
+    local has_prev = has_eps and cur_i > 1
+
     local right_x = w - math.floor(35 * sc)
     local btns = {
         {
@@ -64,26 +69,32 @@ function TopBar.render(ass, state, actions)
             active = state.fullscreen,
             on_click = function() mp.command('cycle fullscreen') end
         },
-        {
+    }
+    if has_eps then
+        btns[#btns + 1] = {
             id = 'episodes',
             icon = 'episodes',
             size = math.floor(20 * sc),
             active = state.drawer_open,
             on_click = function() actions.toggle_drawer() end
-        },
-        {
+        }
+    end
+    if has_next then
+        btns[#btns + 1] = {
             id = 'next',
             icon = 'next',
             size = math.floor(20 * sc),
             on_click = function() actions.navigate_episode(1) end
-        },
-        {
+        }
+    end
+    if has_prev then
+        btns[#btns + 1] = {
             id = 'prev',
             icon = 'prev',
             size = math.floor(20 * sc),
             on_click = function() actions.navigate_episode(-1) end
-        },
-    }
+        }
+    end
 
     for _, b in ipairs(btns) do
         local r = {ax = right_x - btn_size, ay = btn_y, bx = right_x, by = btn_y + btn_size}

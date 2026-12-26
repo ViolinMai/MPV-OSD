@@ -393,6 +393,23 @@ function MPC.on_file_loaded(state, actions)
     MA.apply_all_settings(mstate, state)
 end
 
+function MPC.sync_after_playback(mode)
+    local mstate = MState.get()
+    if mode == 'nothing' or mode == 'repeat' or mode == 'exit_fs' or mode == 'exit' then
+        if mstate.after_playback ~= mode then
+            mstate.after_playback = mode
+            MState.save_ui()
+        end
+    end
+end
+
+function MPC.on_eof_reached(state, actions)
+    local mstate = MState.get()
+    if mstate.exit_fs_on_eof and state.fullscreen then
+        mp.set_property_bool('fullscreen', false)
+    end
+end
+
 function MPC.on_eof(ev, state, actions)
     if not ev or ev.reason ~= 'eof' then return end
     local mstate = MState.get()
@@ -401,13 +418,9 @@ function MPC.on_eof(ev, state, actions)
     end
     local act = mstate.after_playback or 'nothing'
     if act == 'next_file' then
-        if state.episodes and #state.episodes > 1 and state.current_ep_index < #state.episodes then
+        if not state.is_standalone_video and state.episodes and #state.episodes > 1 and state.current_ep_index < #state.episodes then
             actions.navigate_episode(1)
         end
-    elseif act == 'exit_fs' then
-        if state.fullscreen then mp.set_property_bool('fullscreen', false) end
-    elseif act == 'exit' then
-        mp.command('quit')
     end
 end
 
@@ -703,15 +716,17 @@ function MPC.render(ass, state, actions)
     local edge_mode = MPC.uses_edge_hover(state, mstate)
     local show_bot = (not edge_mode) or (mstate.bot_hover_vis == true) or state.seeking or state.vol_dragging
 
-    -- Top Menu Bar (instant show/hide)
-    local top_h = Menubar.render(ass, state, mstate, actions)
+    -- Top Menu Bar (instant show/hide) — show title only when bottom status bar is hidden
+    local top_vis = Menubar.is_visible(state, mstate)
+    local bot_status_vis = show_bot and (mstate.show_status == true)
+    local top_h = Menubar.render(ass, state, mstate, actions, {show_title = top_vis and (not bot_status_vis)})
 
     -- Bottom Chrome Stack (instant show/hide, zero fade!)
     local cur_y = h
     if show_bot then
         if mstate.show_status then
             local sh = math.floor(T.M.statusbar_h * sc)
-            Statusbar.render(ass, state, mstate, actions, cur_y - sh)
+            Statusbar.render(ass, state, mstate, actions, cur_y - sh, {show_title = bot_status_vis})
             cur_y = cur_y - sh
         end
         if mstate.show_controls then

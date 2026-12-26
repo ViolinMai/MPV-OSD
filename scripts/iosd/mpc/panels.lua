@@ -22,7 +22,15 @@ function Panels.render_info(ass, state, mstate, ay, op)
     MUI.draw_line(ass, 0, by - 1, w, by - 1, T.C.hairline, op, 1)
 
     local hdr, ep_t = nil, nil
-    if state.current_find_ep then
+    if state.is_standalone_video then
+        hdr = nil
+        local t = state.media_title or ''
+        if t == '' and state.file_path and state.file_path ~= '' and not state.file_path:find('://') then
+            local _, fn = U.split_path(state.file_path)
+            t = (fn or state.file_path):gsub('%.[^%.]+$', '')
+        end
+        ep_t = t
+    elseif state.current_find_ep then
         hdr = state.current_find_ep.header_line
         ep_t = state.current_find_ep.clean_title
     else

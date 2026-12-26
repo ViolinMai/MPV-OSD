@@ -81,6 +81,13 @@ local function build_hdr_profile_sub(state, mstate, actions)
                 if actions.toggle_auto_hdr_swap then actions.toggle_auto_hdr_swap() end
             end,
         },
+        {
+            label = MI.t(mstate, 'opt_standalone_eps'),
+            checked = state.standalone_episodes == true,
+            action = function()
+                if actions.toggle_standalone_episodes then actions.toggle_standalone_episodes() end
+            end,
+        },
         sep(),
         {
             label = MI.t(mstate, 'hdr_switch_hdr'),
@@ -720,6 +727,7 @@ local function build_after_playback_sub(state, mstate, actions)
     local cur = mstate.after_playback or 'nothing'
     local opts = {
         {id = 'nothing',   key = 'after_nothing'},
+        {id = 'repeat',    key = 'after_repeat'},
         {id = 'next_file', key = 'after_next_file'},
         {id = 'exit_fs',   key = 'after_exit_fs'},
         {id = 'exit',      key = 'after_exit'},
@@ -732,6 +740,9 @@ local function build_after_playback_sub(state, mstate, actions)
             action = function()
                 mstate.after_playback = o.id
                 MState.save_ui()
+                if actions and actions.set_after_playback and o.id ~= 'next_file' then
+                    actions.set_after_playback(o.id, true)
+                end
             end,
         }
     end
@@ -1007,23 +1018,26 @@ end
 
 local function build_navigate_menu(state, mstate, actions)
     local has_media = not state.idle
-    local has_eps = state.episodes and #state.episodes > 1
+    local has_eps = (not state.is_standalone_video) and (state.episodes ~= nil) and (#state.episodes > 1)
+    local cur_i = state.current_ep_index or 0
+    local has_prev_ep = has_eps and cur_i > 1
+    local has_next_ep = has_eps and cur_i > 0 and cur_i < #state.episodes
     local has_chs = state.chapters and #state.chapters > 0
     return {
         {
             label = MI.t(mstate, 'previous'),
-            disabled = not (has_eps or has_chs),
+            disabled = not (has_prev_ep or ((not has_eps) and has_chs)),
             action = function()
-                if has_eps then actions.navigate_episode(-1)
-                elseif has_chs then mp.commandv('add', 'chapter', -1) end
+                if has_prev_ep then actions.navigate_episode(-1)
+                elseif (not has_eps) and has_chs then mp.commandv('add', 'chapter', -1) end
             end,
         },
         {
             label = MI.t(mstate, 'next'),
-            disabled = not (has_eps or has_chs),
+            disabled = not (has_next_ep or ((not has_eps) and has_chs)),
             action = function()
-                if has_eps then actions.navigate_episode(1)
-                elseif has_chs then mp.commandv('add', 'chapter', 1) end
+                if has_next_ep then actions.navigate_episode(1)
+                elseif (not has_eps) and has_chs then mp.commandv('add', 'chapter', 1) end
             end,
         },
         {

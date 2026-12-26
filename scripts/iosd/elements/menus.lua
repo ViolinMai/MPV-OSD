@@ -1135,6 +1135,23 @@ function Menus.render(ass, state, actions)
                 actions.request_render()
             end
         }
+        items[#items + 1] = {
+            left = "📺  " .. I18N.t(state, 'opt_standalone_eps'),
+            pill = state.standalone_episodes and I18N.t(state, 'on') or I18N.t(state, 'disabled'),
+            tone = state.standalone_episodes and 'on' or 'off',
+            active = state.standalone_episodes,
+            action = function() actions.toggle_standalone_episodes() end
+        }
+        items[#items + 1] = {
+            left = "⏹  " .. I18N.t(state, 'opt_after_playback'),
+            pill = I18N.t(state, 'after_' .. tostring(state.after_playback or 'nothing')) .. ' ▾',
+            tone = (state.after_playback and state.after_playback ~= 'nothing') and 'on' or 'accent',
+            action = function()
+                state.popup_scroll_y = 0
+                state.active_popup = 'after_playback'
+                actions.request_render()
+            end
+        }
         if not state.from_find then
             items[#items + 1] = {
                 left = "🎬  " .. I18N.t(state, 'opt_auto_hdr_swap'),
@@ -1168,6 +1185,28 @@ function Menus.render(ass, state, actions)
                 tone = is_cur and 'on' or nil,
                 active = is_cur,
                 action = function() actions.set_osd_style(st.id) end,
+            }
+        end
+    elseif state.active_popup == 'after_playback' then
+        local cur_ap = state.after_playback or 'nothing'
+        local ap_opts = {
+            {id = 'nothing', key = 'after_nothing'},
+            {id = 'repeat',  key = 'after_repeat'},
+            {id = 'exit_fs', key = 'after_exit_fs'},
+            {id = 'exit',    key = 'after_exit'},
+        }
+        for _, opt in ipairs(ap_opts) do
+            local is_cur = (cur_ap == opt.id)
+            items[#items + 1] = {
+                left = (is_cur and '●  ' or '○  ') .. I18N.t(state, opt.key),
+                pill = is_cur and '✓' or nil,
+                tone = is_cur and 'on' or nil,
+                active = is_cur,
+                action = function()
+                    actions.set_after_playback(opt.id)
+                    state.active_popup = 'extra'
+                    actions.request_render()
+                end,
             }
         end
     elseif state.active_popup == 'screenshots' then

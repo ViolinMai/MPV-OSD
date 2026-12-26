@@ -8,7 +8,8 @@ local MState = require('mpc/state')
 
 local Statusbar = {}
 
-function Statusbar.render(ass, state, mstate, actions, ay)
+function Statusbar.render(ass, state, mstate, actions, ay, opts)
+    opts = opts or {}
     if not mstate.show_status then return 0 end
 
     local sc = T.get_scale(state)
@@ -294,6 +295,7 @@ function Statusbar.render(ass, state, mstate, actions, ay)
                 local sb = (type(ab_b) == 'number') and U.format_time(ab_b) or '?'
                 local ab_badge = '[A-B: ' .. sa .. ' - ' .. sb .. ']'
                 MUI.draw_text(ass, x, cy, align_s, ab_badge, {size = fs, color = T.C.accent})
+                advance(MUI.estimate_text_width(ab_badge, fs, false))
             end
         end
     end
@@ -330,6 +332,28 @@ function Statusbar.render(ass, state, mstate, actions, ay)
         MState.save_ui()
         actions.request_render()
     end)
+
+    -- Centered episode / video title inside the resolution/info status bar
+    if opts.show_title then
+        local title = MA.get_bar_title(state)
+        if title ~= '' then
+            local left_b = rtl and (t_rect.bx + math.floor(12 * sc)) or (x + math.floor(12 * sc))
+            local right_b = rtl and (x - math.floor(12 * sc)) or (t_rect.ax - math.floor(12 * sc))
+            if (right_b - left_b) > math.floor(60 * sc) then
+                local tw_title = MUI.estimate_text_width(title, fs, false)
+                local center_x = w / 2
+                if (center_x - tw_title / 2) < left_b or (center_x + tw_title / 2) > right_b then
+                    center_x = (left_b + right_b) / 2
+                end
+                MUI.draw_text(ass, center_x, cy, 5, U.ass_escape(MI.bidi(mstate, title)), {
+                    size = fs,
+                    color = T.C.text_bright,
+                    opacity = 0.92,
+                    clip = string.format('\\clip(%d,%d,%d,%d)', math.floor(left_b), math.floor(ay), math.floor(right_b), math.floor(by)),
+                })
+            end
+        end
+    end
 
     return bar_h
 end

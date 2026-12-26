@@ -21,6 +21,9 @@ local iosd_opts = {
     josd_font = 'Cairo',
     josd_sub_lift = true,
     from_find = false,
+    standalone_episodes = false,
+    force_standalone = false,
+    after_playback = 'nothing',
     auto_hdr_swap = false,
     live_hdr_swap = false,
     standalone_hdr = false,
@@ -152,6 +155,9 @@ local state = {
     hold_speed_active = false,
     hold_speed_prev = nil,
     from_find = (iosd_opts.from_find == true),
+    standalone_episodes = (iosd_opts.standalone_episodes == true),
+    is_standalone_video = false,
+    after_playback = (iosd_opts.after_playback == 'repeat' or iosd_opts.after_playback == 'exit_fs' or iosd_opts.after_playback == 'exit') and iosd_opts.after_playback or 'nothing',
     auto_hdr_swap = (iosd_opts.auto_hdr_swap == true),
     standalone_hdr = (iosd_opts.standalone_hdr == true),
     hdr_swapped = (iosd_opts.hdr_swapped == true),
@@ -382,6 +388,10 @@ local function load_auto_skip_store()
 end
 
 local function load_auto_skip_for_current_show()
+    if state.is_standalone_video then
+        state.auto_skip = false
+        return
+    end
     local key = get_show_auto_skip_key(state.file_path)
     if not key then
         state.auto_skip = false
@@ -410,12 +420,34 @@ function actions.toggle_auto_skip_for_show()
     actions.request_render()
 end
 
-local function has_next_episode()
-    if is_short_video() then return false end
-    return state.episodes and #state.episodes > 1 and state.current_ep_index < #state.episodes
+local function has_episodes_list()
+    return (not state.is_standalone_video) and (state.episodes ~= nil) and (#state.episodes > 1)
 end
 
+local function has_prev_episode()
+    return has_episodes_list() and (state.current_ep_index or 0) > 1
+end
+
+local function has_next_episode_item()
+    return has_episodes_list() and (state.current_ep_index or 0) > 0 and state.current_ep_index < #state.episodes
+end
+
+local function has_next_episode()
+    if is_short_video() then return false end
+    return has_next_episode_item()
+end
+
+actions.has_episodes_list = has_episodes_list
+actions.has_prev_episode = has_prev_episode
+actions.has_next_episode = has_next_episode_item
+
 local function rebuild_skip_segments()
+    if state.is_standalone_video then
+        state.skip_segments = {}
+        state.active_skip_segment = nil
+        state.show_skip_pill = false
+        return
+    end
     local segs = {}
     local chs = state.chapters or {}
     local dur = state.duration or 0
@@ -441,22 +473,34 @@ end
 local skip_pill_timer = nil
 
 local function check_skip_segment(pos)
+    if state.is_standalone_video then
+        local had = (state.active_skip_segment ~= nil) or state.show_skip_pill
+        state.active_skip_segment = nil
+        state.show_skip_pill = false
+        return had
+    end
     local found = nil
     local dur = state.duration or 0
     local can_next = has_next_episode()
 
     for _, seg in ipairs(state.skip_segments or {}) do
         if pos >= seg.start_time and pos < (seg.end_time - 1.0) then
-            if seg.is_last_chapter and (seg.category == "Ending" or seg.category == "Preview") and can_next then
-                found = {
-                    id = seg.id,
-                    category = seg.category,
-                    title = seg.title,
-                    start_time = seg.start_time,
-                    end_time = seg.end_time,
-                    is_last_chapter = true,
-                    is_next_ep = true,
-                }
+            if seg.is_last_chapter and (seg.category == "Ending" or seg.category == "Preview") then
+                if can_next then
+                    found = {
+                        id = seg.id,
+                        category = seg.category,
+                        title = seg.title,
+                        start_time = seg.start_time,
+                        end_time = seg.end_time,
+                        is_last_chapter = true,
+                        is_next_ep = true,
+                    }
+                elseif dur > 0 and seg.end_time < (dur - 5.0) then
+                    found = seg
+                else
+                    break
+                end
             else
                 found = seg
             end
@@ -516,7 +560,9 @@ function actions.skip_current_segment()
     if seg then
         state.last_skipped_seg = seg.id
         if seg.is_next_ep then
-            actions.navigate_episode(1)
+            if has_next_episode_item() then
+                actions.navigate_episode(1)
+            end
         else
             mp.commandv('seek', seg.end_time, 'absolute+exact')
             actions.toast('⏭ ' .. I18N.t(state, 'toast_skipped') .. ' ' .. I18N.skip_category(state, seg.category), 1800)
@@ -1146,6 +1192,8 @@ local function save_osd_conf()
     f:write('josd_font=' .. tostring(iosd_opts.josd_font or 'Cairo') .. '\n')
     f:write('josd_sub_lift=' .. (state.josd_sub_lift and 'yes' or 'no') .. '\n')
     f:write('auto_hdr_swap=' .. (state.auto_hdr_swap and 'yes' or 'no') .. '\n')
+    f:write('standalone_episodes=' .. (state.standalone_episodes and 'yes' or 'no') .. '\n')
+    f:write('after_playback=' .. tostring(state.after_playback or 'nothing') .. '\n')
     f:write('sub_dir=' .. tostring(state.sub_dir or '') .. '\n')
     f:write('shaders_dir=' .. tostring(state.shaders_dir or '') .. '\n')
     f:write('ss_dir=' .. tostring(state.ss_dir or '') .. '\n')
@@ -2026,7 +2074,9 @@ end
 local DEFAULT_MPV_BOTH = [[
 vo=gpu-next
 gpu-api=vulkan
-hwdec=auto-safe
+hwdec=nvdec-copy
+vd-lavc-threads=4
+swapchain-depth=2
 gpu-shader-cache-dir={shader_cache}
 volume-max=150
 profile=high-quality
@@ -2034,9 +2084,9 @@ scale=ewa_lanczossharp
 cscale=ewa_lanczossharp
 sharpen=0.0
 cache=yes
-demuxer-max-bytes=1024MiB
-demuxer-max-back-bytes=256MiB
-demuxer-readahead-secs=60
+demuxer-max-bytes=150MiB
+demuxer-max-back-bytes=50MiB
+demuxer-readahead-secs=20
 network-timeout=15
 stream-lavf-o-append=reconnect=1
 stream-lavf-o-append=reconnect_streamed=1
@@ -2070,7 +2120,7 @@ target-colorspace-hint=no
 
 local DEFAULT_MPV_HDR = [[
 gpu-api=vulkan
-hwdec=auto-safe
+hwdec=nvdec-copy
 hr-seek=no
 dither-depth=10
 dither=fruit
@@ -2277,6 +2327,73 @@ function actions.toggle_auto_hdr_swap()
     save_osd_conf()
     actions.toast('🎬 ' .. I18N.t(state, 'opt_auto_hdr_swap') .. ': ' .. (state.auto_hdr_swap and I18N.t(state, 'on') or I18N.t(state, 'disabled')), 1800)
     actions.request_render()
+end
+
+function actions.toggle_standalone_episodes()
+    state.standalone_episodes = not state.standalone_episodes
+    save_osd_conf()
+    refresh_episodes()
+    load_auto_skip_for_current_show()
+    rebuild_skip_segments()
+    actions.toast('📺 ' .. I18N.t(state, 'opt_standalone_eps') .. ': ' .. (state.standalone_episodes and I18N.t(state, 'on') or I18N.t(state, 'disabled')), 1800)
+    actions.request_render()
+end
+
+function actions.set_after_playback(mode, silent)
+    local valid = (mode == 'repeat' or mode == 'exit_fs' or mode == 'exit' or mode == 'nothing')
+    local m = valid and mode or 'nothing'
+    state.after_playback = m
+    save_osd_conf()
+    if MPC and MPC.sync_after_playback then
+        MPC.sync_after_playback(m)
+    end
+    if not silent then
+        local lbl_key = 'after_' .. m
+        actions.toast('⏹ ' .. I18N.t(state, 'opt_after_playback') .. ': ' .. I18N.t(state, lbl_key), 1800)
+    end
+    actions.request_render()
+end
+
+local last_eof_handled = false
+local last_nav_ev_ts = 0
+
+local function record_find_nav_event(dir_str)
+    local cur_p = state.file_path or mp.get_property('path') or ''
+    local cur_pos = mp.get_property_number('time-pos', state.time or 0) or (state.time or 0)
+    local cur_dur = mp.get_property_number('duration', state.duration or 0) or (state.duration or 0)
+    local now_t = os.time()
+    last_nav_ev_ts = mp.get_time()
+    mp.set_property_native('user-data/find-nav-event', {
+        dir = dir_str,
+        from_path = cur_p,
+        pos = cur_pos,
+        dur = cur_dur,
+        ts = now_t,
+    })
+end
+
+local function handle_playback_end_action(reason_path)
+    if state.idle or state.reloading_quality or state.restarting_for_hdr then return end
+    local lf = mp.get_property_native('loop-file')
+    if lf == true or lf == 'inf' or lf == 'yes' then return end
+    -- Never trigger end-of-playback action mid-series while more episodes remain
+    if has_next_episode_item() then return end
+
+    local act = state.after_playback or 'nothing'
+    if act == 'repeat' then
+        if mp.get_property('path') and mp.get_property('path') ~= '' then
+            mp.commandv('seek', 0, 'absolute+exact')
+            mp.set_property_bool('pause', false)
+        elseif reason_path and reason_path ~= '' then
+            mp.commandv('loadfile', reason_path)
+        end
+    elseif act == 'exit_fs' then
+        if state.fullscreen then
+            mp.set_property_bool('fullscreen', false)
+        end
+    elseif act == 'exit' then
+        mp.command('quit')
+    end
 end
 
 function actions.close_hdr_dialog()
@@ -3064,17 +3181,29 @@ function actions.vol_from_mouse()
 end
 
 function actions.navigate_episode(delta)
-    if #state.episodes < 2 then
+    if not has_episodes_list() then
         actions.toast('📺 ' .. I18N.t(state, 'toast_no_eps'), 1500)
+        return
+    end
+    if delta > 0 and not has_next_episode_item() then
+        actions.toast('📺 ' .. I18N.t(state, 'toast_no_next_ep'), 1500)
+        return
+    end
+    if delta < 0 and not has_prev_episode() then
+        actions.toast('📺 ' .. I18N.t(state, 'toast_no_prev_ep'), 1500)
         return
     end
     local next_idx = state.current_ep_index + delta
     if next_idx >= 1 and next_idx <= #state.episodes then
+        record_find_nav_event(delta > 0 and 'next' or 'prev')
         actions.play_episode(state.episodes[next_idx], next_idx)
     end
 end
 
 function actions.play_episode(ep, idx)
+    if idx and state.current_ep_index and idx ~= state.current_ep_index and (mp.get_time() - last_nav_ev_ts) > 0.8 then
+        record_find_nav_event(idx > state.current_ep_index and 'next' or 'prev')
+    end
     sync_log("PLAY_EP", string.format(
         "req_idx=%s ep_num=%s title=%s use_playlist=%s file=%s",
         tostring(idx), tostring(ep and ep.ep_num), tostring(ep and ep.clean_title),
@@ -3116,6 +3245,16 @@ local function is_movie_context(cur_path, raw_title)
     return false
 end
 
+local function get_playback_context(cur_path)
+    local pl = mp.get_property_native('playlist') or {}
+    local is_stream = (cur_path ~= '' and cur_path:find('://') ~= nil) or (state.active_stream_session ~= nil)
+    local is_playlist = (#pl > 1)
+    local is_find = (state.from_find == true and iosd_opts.force_standalone ~= true) or (state.find_episodes ~= nil and #state.find_episodes > 0)
+    local allow_series = is_find or is_stream or is_playlist or (state.standalone_episodes == true)
+    local allow_folder_scan = (state.standalone_episodes == true)
+    return allow_series, allow_folder_scan, is_stream, is_playlist, is_find
+end
+
 refresh_episodes = function()
     local cur_path = mp.get_property('path') or ""
     local live_title = mp.get_property('media-title') or ""
@@ -3124,11 +3263,16 @@ refresh_episodes = function()
         state.media_title = live_title
     end
 
-    if is_movie_context(cur_path, state.media_title) then
+    local allow_series, allow_folder_scan = get_playback_context(cur_path)
+    state.is_standalone_video = not allow_series
+
+    if state.is_standalone_video or is_movie_context(cur_path, state.media_title) then
         state.use_playlist = false
         state.episodes = {}
         state.current_ep_index = 0
         state.series_name = nil
+        state.current_find_ep = nil
+        state.drawer_open = false
         return
     end
 
@@ -3244,16 +3388,21 @@ refresh_episodes = function()
         end
     else
         state.use_playlist = false
-        local eps, cur_i = U.get_adjacent_videos(cur_path)
-        if #eps <= 1 then
+        if not allow_folder_scan then
             state.episodes = {}
             state.current_ep_index = 0
         else
-            for i, ep in ipairs(eps) do
-                ep.clean_title = U.clean_drawer_episode_title(ep.title, i, state.series_name)
+            local eps, cur_i = U.get_adjacent_videos(cur_path)
+            if #eps <= 1 then
+                state.episodes = {}
+                state.current_ep_index = 0
+            else
+                for i, ep in ipairs(eps) do
+                    ep.clean_title = U.clean_drawer_episode_title(ep.title, i, state.series_name)
+                end
+                state.episodes = eps
+                state.current_ep_index = cur_i
             end
-            state.episodes = eps
-            state.current_ep_index = cur_i
         end
     end
 end
@@ -3812,8 +3961,23 @@ mp.register_event('start-file', function()
     end
 end)
 
+mp.observe_property('eof-reached', 'bool', function(_, v)
+    if v == true then
+        if not last_eof_handled then
+            last_eof_handled = true
+            handle_playback_end_action(state.file_path)
+            if state.osd_style == 'mpc' and MPC.on_eof_reached then
+                MPC.on_eof_reached(state, actions)
+            end
+        end
+    else
+        last_eof_handled = false
+    end
+end)
+
 mp.register_event('end-file', function(ev)
     local was_opening = state.stream_opening
+    local ended_path = state.file_path
     state.stream_opening = false
     state.stream_buffering = false
     state.stream_loading = false
@@ -3822,6 +3986,9 @@ mp.register_event('end-file', function(ev)
         actions.toast('⚠ ' .. I18N.t(state, 'toast_stream_err') .. err_detail, 3200)
     elseif was_opening and ev and ev.reason == 'eof' then
         actions.toast('⚠ ' .. I18N.t(state, 'toast_stream_err'), 2800)
+    elseif ev and ev.reason == 'eof' and not last_eof_handled then
+        last_eof_handled = true
+        handle_playback_end_action(ended_path)
     end
     if state.osd_style == 'mpc' then
         MPC.on_eof(ev, state, actions)
@@ -3839,6 +4006,7 @@ mp.observe_property('paused-for-cache', 'bool', function(_, v)
 end)
 
 mp.register_event('file-loaded', function()
+    last_eof_handled = false
     state.stream_opening = false
     state.stream_loading = (state.stream_buffering == true)
     sub_toast_ready = false

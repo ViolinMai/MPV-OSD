@@ -33,10 +33,10 @@ local options = {
     overlay_id = 42,
 
     -- Spawn thumbnailer on file load for faster initial thumbnails
-    spawn_first = true,
+    spawn_first = false,
 
     -- Close thumbnailer process after an inactivity period in seconds, 0 to disable
-    quit_after_inactivity = 0,
+    quit_after_inactivity = 20,
 
     -- Enable on network playback (Always generate trickplay locally via mpv instead of Jellyfin)
     network = true,
@@ -45,7 +45,7 @@ local options = {
     audio = false,
 
     -- Enable hardware decoding
-    hwdec = true,
+    hwdec = false,
 
     -- Windows only: use native Windows API to write to pipe (requires LuaJIT)
     direct_io = false,
@@ -433,10 +433,19 @@ local function remove_thumbnail_files()
     os.remove(options.thumbnail..".bgra")
 end
 
+local active_proc = nil
+local function abort_active_proc()
+    if active_proc and not pre_0_30_0 and mp.abort_async_command then
+        pcall(mp.abort_async_command, active_proc)
+    end
+    active_proc = nil
+end
+
 local activity_timer
 
 local function spawn(time)
     if disabled then return end
+    abort_active_proc()
 
     local path = properties["path"]
     if path == nil then return end
@@ -510,8 +519,9 @@ local function spawn(time)
     spawned = true
     spawn_waiting = true
 
-    subprocess(args, true,
+    active_proc = subprocess(args, true,
         function(success, result)
+            active_proc = nil
             if spawn_waiting and (success == false or (result.status ~= 0 and result.status ~= -2)) then
                 spawned = false
                 spawn_waiting = false
@@ -742,6 +752,7 @@ local function quit()
         return
     end
     run("quit")
+    abort_active_proc()
     spawned = false
     real_w, real_h = nil, nil
     clear()
@@ -813,6 +824,7 @@ local function watch_changes()
             -- mpv doesn't allow us to change output size
             local seek_time = last_seek_time
             run("quit")
+            abort_active_proc()
             clear()
             spawned = false
             spawn(seek_time or mp.get_property_number("time-pos", 0))
@@ -908,6 +920,7 @@ end
 
 local function shutdown()
     run("quit")
+    abort_active_proc()
     remove_thumbnail_files()
     if os_name ~= "windows" then
         os.remove(options.socket)

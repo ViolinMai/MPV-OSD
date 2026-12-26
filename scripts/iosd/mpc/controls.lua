@@ -52,7 +52,10 @@ end
 local function build_button_spec(id, state, mstate, actions)
     local has_media = not state.idle
     local is_paused = state.pause or mstate.stopped or not has_media
-    local has_eps = state.episodes and #state.episodes > 1
+    local has_eps = (not state.is_standalone_video) and (state.episodes ~= nil) and (#state.episodes > 1)
+    local cur_i = state.current_ep_index or 0
+    local has_prev_ep = has_eps and cur_i > 1
+    local has_next_ep = has_eps and cur_i > 0 and cur_i < #state.episodes
     local has_chs = state.chapters and #state.chapters > 0
     local spd_step = math.max(0.01, (tonumber(mstate.speed_step) or 10) / 100.0)
     local jmp_med = math.max(1, (tonumber(mstate.jump_medium_ms) or 5000) / 1000.0)
@@ -69,25 +72,20 @@ local function build_button_spec(id, state, mstate, actions)
     elseif id == 'stop' then
         return {icon = 'stop', enabled = has_media, tooltip = MI.t(mstate, 'btn_stop') .. ' (.)', action = function() MA.stop_playback(mstate, state, actions) end}
     elseif id == 'prev' then
+        if not has_prev_ep then return nil end
         return {
             icon = 'prev', enabled = has_media, tooltip = MI.t(mstate, 'btn_prev'),
-            action = function()
-                if has_eps then actions.navigate_episode(-1)
-                elseif has_chs then mp.commandv('add', 'chapter', -1)
-                else mp.commandv('seek', 0, 'absolute') end
-            end,
+            action = function() actions.navigate_episode(-1) end,
         }
     elseif id == 'rw' then
         return {icon = 'rw', enabled = has_media, tooltip = MI.t(mstate, 'btn_rw'), action = function() MA.adjust_rate(-spd_step, mstate, actions) end}
     elseif id == 'ff' then
         return {icon = 'ff', enabled = has_media, tooltip = MI.t(mstate, 'btn_ff'), action = function() MA.adjust_rate(spd_step, mstate, actions) end}
     elseif id == 'next' then
+        if not has_next_ep then return nil end
         return {
-            icon = 'next', enabled = has_media and (has_eps or has_chs), tooltip = MI.t(mstate, 'btn_next'),
-            action = function()
-                if has_eps then actions.navigate_episode(1)
-                elseif has_chs then mp.commandv('add', 'chapter', 1) end
-            end,
+            icon = 'next', enabled = has_media, tooltip = MI.t(mstate, 'btn_next'),
+            action = function() actions.navigate_episode(1) end,
         }
     elseif id == 'frame_step' then
         return {icon = 'frame_step', enabled = has_media, tooltip = MI.t(mstate, 'btn_frame_step'), action = function() mp.command('frame-step'); actions.request_render() end}
@@ -169,11 +167,12 @@ local function build_button_spec(id, state, mstate, actions)
             end,
         }
     elseif id == 'episodes' then
+        if not has_eps then return nil end
         return {
             icon = 'playlist_icon', enabled = true, active = (state.drawer_open == true or mstate.show_playlist == true),
             tooltip = MI.t(mstate, 'btn_episodes'),
             action = function()
-                if state.episodes and #state.episodes > 1 and actions.toggle_drawer then
+                if actions.toggle_drawer then
                     actions.toggle_drawer()
                 else
                     local MState = require('mpc/state')

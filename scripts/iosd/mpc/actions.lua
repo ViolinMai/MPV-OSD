@@ -1161,4 +1161,36 @@ function MA.prepare_logo_image(src_path, mstate, actions)
     return cache_entry
 end
 
+function MA.get_bar_title(state)
+    if not state or state.idle or ((state.file_path or '') == '' and (state.media_title or '') == '') then
+        return ''
+    end
+    if state.is_standalone_video then
+        local t = state.media_title or ''
+        if t == '' and state.file_path and state.file_path ~= '' and not state.file_path:find('://') then
+            local _, fn = U.split_path(state.file_path)
+            t = (fn or state.file_path):gsub('%.[^%.]+$', '')
+        end
+        return t
+    end
+    if state.current_find_ep then
+        local hdr = state.current_find_ep.header_line or ''
+        local ep = state.current_find_ep.clean_title or ''
+        if hdr ~= '' and ep ~= '' and hdr ~= ep and not ep:match('^Episode%s+%d+$') then
+            return hdr .. ' — ' .. ep
+        end
+        return (hdr ~= '' and hdr) or ep
+    end
+    local hdr, ep_t = U.parse_media_metadata(
+        state.media_title,
+        state.file_path,
+        state.current_ep_index,
+        state.episodes and #state.episodes or 0
+    )
+    if hdr and ep_t and hdr ~= '' and ep_t ~= '' and hdr ~= ep_t then
+        return hdr .. ' — ' .. ep_t
+    end
+    return (ep_t and ep_t ~= '' and ep_t) or (hdr and hdr ~= '' and hdr) or (state.media_title or '')
+end
+
 return MA

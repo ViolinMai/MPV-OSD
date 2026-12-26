@@ -72,6 +72,14 @@ function TopBar.render(ass, state, actions)
     local header_line, ep_title
     if state.idle or ((state.file_path or '') == '' and (state.media_title or '') == '') then
         header_line, ep_title = nil, ''
+    elseif state.is_standalone_video then
+        header_line = nil
+        local t = state.media_title or ''
+        if t == '' and state.file_path and state.file_path ~= '' then
+            local _, fn = U.split_path(state.file_path)
+            t = (fn or state.file_path):gsub('%.[^%.]+$', '')
+        end
+        ep_title = t
     elseif state.current_find_ep then
         header_line = state.current_find_ep.header_line
         ep_title = state.current_find_ep.clean_title

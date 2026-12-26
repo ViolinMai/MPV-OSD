@@ -232,6 +232,7 @@ local function snapshot(state, mstate)
     d._night_audio = state.night_audio == true
     d._auto_skip = state.auto_skip == true
     d._auto_hdr_swap = state.auto_hdr_swap == true
+    d._standalone_episodes = state.standalone_episodes == true
     d._osd_style = state.osd_style or 'mpc'
     return d
 end
@@ -332,7 +333,13 @@ function Options.apply(state, mstate, actions)
     if not state.from_find and (d._auto_hdr_swap == true) ~= (state.auto_hdr_swap == true) and actions.toggle_auto_hdr_swap then
         actions.toggle_auto_hdr_swap()
     end
+    if (d._standalone_episodes == true) ~= (state.standalone_episodes == true) and actions.toggle_standalone_episodes then
+        actions.toggle_standalone_episodes()
+    end
 
+    if actions.set_after_playback and mstate.after_playback ~= 'next_file' then
+        actions.set_after_playback(mstate.after_playback, true)
+    end
     mstate.opt_dirty = false
     MA.set_status(mstate, MI.t(mstate, 'opt_msg_applied'), 1800)
 
@@ -1197,6 +1204,7 @@ local function render_playback_general(ass, x, y, w, h, d, state, mstate, action
 
     local af_opts = {
         {val = 'nothing',   label = MI.t(mstate, 'after_nothing')},
+        {val = 'repeat',    label = MI.t(mstate, 'after_repeat')},
         {val = 'next_file', label = MI.t(mstate, 'after_next_file')},
         {val = 'exit_fs',   label = MI.t(mstate, 'after_exit_fs')},
         {val = 'exit',      label = MI.t(mstate, 'after_exit')},
@@ -1566,6 +1574,8 @@ local function render_tweaks(ass, x, y, w, h, d, state, mstate, actions)
         function() d._cursor_autohide = (tostring(d._cursor_autohide) == 'no') and '1000' or 'no'; dirty(mstate, actions) end) + 8 * sc
     ty = ty + W.checkbox(ass, x + 12 * sc, ty, w - 24 * sc, MI.t(mstate, 'opt_nav_folder'), d.nav_folder_prev_next, true, state, mstate, actions,
         function() d.nav_folder_prev_next = not d.nav_folder_prev_next; dirty(mstate, actions) end) + 8 * sc
+    ty = ty + W.checkbox(ass, x + 12 * sc, ty, w - 24 * sc, MI.t(mstate, 'opt_standalone_eps'), d._standalone_episodes == true, true, state, mstate, actions,
+        function() d._standalone_episodes = not (d._standalone_episodes == true); dirty(mstate, actions) end) + 8 * sc
     ty = ty + W.checkbox(ass, x + 12 * sc, ty, w - 24 * sc, MI.t(mstate, 'opt_fast_seek'), d._hr_seek == 'no', true, state, mstate, actions,
         function() d._hr_seek = (d._hr_seek == 'no') and 'yes' or 'no'; dirty(mstate, actions) end) + 8 * sc
     ty = ty + W.checkbox(ass, x + 12 * sc, ty, w - 24 * sc, MI.t(mstate, 'opt_auto_skip_op'), d._auto_skip, true, state, mstate, actions,
